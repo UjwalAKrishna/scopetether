@@ -14,7 +14,12 @@ import { authority } from "./helpers.ts";
 
 const COMMANDS: Record<string, (url: string) => string[]> = {
   curl: (url) => ["curl", "-sS", "--fail", url],
-  wget: (url) => ["wget", "-q", "-O", "-", url],
+  // Built with GnuTLS, wget has no environment variable for a CA file.
+  wget: (url) => [
+    "sh",
+    "-c",
+    `wget -q -O - --ca-certificate="$SCOPETETHER_CA" ${url}`,
+  ],
   python3: (url) => [
     "python3",
     "-c",
