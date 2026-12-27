@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scopetether: keep security testing tools inside the authorised scope</title>
+<meta name="description" content="Local proxy for authorised security testing. It refuses requests outside the agreed hosts, paths, methods and time window, keeps the session alive and logs every request.">
+<link rel="canonical" href="https://scopetether.pages.dev/">
+<meta name="theme-color" content="#05070a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="dark light">
+<meta property="og:type" content="website">
+<meta property="og:title" content="scopetether: keep security testing tools in scope">
+<meta property="og:description" content="Local proxy for authorised security testing. It refuses requests outside the agreed hosts, paths, methods and time window, keeps the session alive and logs every request.">
+<meta property="og:url" content="https://scopetether.pages.dev/">
+<meta property="og:image" content="https://scopetether.pages.dev/og-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="scopetether refusing a redirect to a host that is not in the scope file">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="scopetether: keep security testing tools in scope">
+<meta name="twitter:description" content="Local proxy for authorised security testing. It refuses requests outside the agreed hosts, paths, methods and time window, keeps the session alive and logs every request.">
+<meta name="twitter:image" content="https://scopetether.pages.dev/og-preview.png">
+<link rel="icon" href="favicon.svg?v=1" type="image/svg+xml">
+<link rel="stylesheet" href="terminal-player.css?v=1">
+<link rel="stylesheet" href="styles.css?v=1">
+<script type="module" src="app.js?v=1"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="progress" aria-hidden="true"></div>
+<div class="backdrop" aria-hidden="true"><i class="grid"></i><i class="glow one"></i><i class="glow two"></i><i class="glow three"></i></div>
+
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="./"><img src="logo.svg?v=1" alt="scopetether" width="167" height="36"></a>
+    <nav aria-label="Primary">
+      <a href="#boundary-section">Scope</a>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+      <a class="nav-gh" href="https://github.com/UjwalAKrishna/scopetether">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero wrap" aria-labelledby="hero-title">
+    <p class="eyebrow"><span class="pulse" aria-hidden="true"></span>For authorised security testing</p>
+    <h1 id="hero-title">Your tools stay <span class="grad">inside the scope.</span></h1>
+    <p class="lede">scopetether is a local proxy for scanners, scripts and AI agents. It refuses every request you did not authorise, keeps the session logged in, and writes down what was sent.</p>
+    <div class="ring pill">
+      <div class="command">
+        <span class="dollar" aria-hidden="true">$</span>
+        <pre tabindex="0"><code id="hero-command">npm install -g scopetether</code></pre>
+        <button type="button" class="copy" data-copy="hero-command" aria-label="Copy the install command">Copy</button>
+      </div>
+    </div>
+    <p class="actions">
+      <a class="button primary magnetic" href="https://github.com/UjwalAKrishna/scopetether">View on GitHub</a>
+      <a class="button magnetic" href="#demo">Watch the demo</a>
+    </p>
+    <p class="note">Node.js 22 or later. No runtime dependencies. MIT licence.</p>
+
+    <div id="replay" class="stage">
+      <h2 class="visually-hidden">Replay of the real output</h2>
+      <div class="tilt">
+        <div id="terminal">
+          <p class="fallback">The interactive replay needs JavaScript. The examples below show the same output.</p>
+        </div>
+      </div>
+      <p class="stage-note">Captured by running the CLI against the example target in the repository. Pick a scene.</p>
+    </div>
+  </section>
+
+  <section id="boundary-section" class="wrap section" aria-labelledby="boundary-title">
+    <div class="head" data-reveal>
+      <p class="kicker">The problem</p>
+      <h2 id="boundary-title">A scope in a prompt is a suggestion.</h2>
+      <p>Each tool has its own idea of scope, and a redirect can take it somewhere else. scopetether checks every request in one place, right before a connection is opened. Anything you did not list is refused.</p>
+    </div>
+    <div class="boundary glass" id="boundary" data-reveal>
+      <svg viewBox="0 0 600 520" role="img" aria-label="Diagram: a gateway in the middle of a scope boundary. Requests to two listed paths arrive. Requests to an unlisted path, another host and an excluded path stop at the boundary.">
+        <circle class="fence-glow" cx="300" cy="240" r="190"/>
+        <circle class="fence" cx="300" cy="240" r="190"/>
+        <g class="route ok r1" data-route="1"><path class="wireline" d="M300 240 215 165"/><circle class="node" cx="215" cy="165" r="15"/><circle class="packet" cx="215" cy="165" r="7"/><text x="222" y="138">/api/users</text></g>
+        <g class="route ok r2" data-route="2"><path class="wireline" d="M300 240 385 165"/><circle class="node" cx="385" cy="165" r="15"/><circle class="packet" cx="385" cy="165" r="7"/><text x="385" y="138">/login</text></g>
+        <g class="route no r3" data-route="3"><path class="wireline" d="M300 240 128 322"/><path class="wireline stop" d="M128 322 62 353"/><circle class="node" cx="50" cy="359" r="13"/><circle class="packet" cx="128" cy="322" r="7"/><path class="cross" d="m118 312 20 20m0-20-20 20"/><text x="62" y="396">/admin</text></g>
+        <g class="route no r4" data-route="4"><path class="wireline" d="M300 240 472 322"/><path class="wireline stop" d="M472 322 538 353"/><circle class="node" cx="550" cy="359" r="13"/><circle class="packet" cx="472" cy="322" r="7"/><path class="cross" d="m462 312 20 20m0-20-20 20"/><text x="528" y="396">other host</text></g>
+        <g class="route no r5" data-route="5"><path class="wireline" d="M300 240V430"/><path class="wireline stop" d="M300 430v42"/><circle class="node" cx="300" cy="484" r="13"/><circle class="packet" cx="300" cy="430" r="7"/><path class="cross" d="m290 420 20 20m0-20-20 20"/><text x="418" y="489">/api/payments</text></g>
+        <circle class="hub" cx="300" cy="240" r="46"/>
+        <text x="300" y="237">gateway</text>
+        <text class="quiet" x="300" y="256">127.0.0.1</text>
+        <text class="quiet" x="300" y="76">app.example.com</text>
+      </svg>
+      <div>
+        <ul class="verdicts">
+          <li class="ok" data-route="1"><code>GET /api/users</code><small><b>sent</b> listed in <code>paths</code></small></li>
+          <li class="ok" data-route="2"><code>POST /login</code><small><b>sent</b> path and method are listed</small></li>
+          <li class="no" data-route="3"><code>GET /api/..%2fadmin</code><small><b>refused</b> a server could read it as <code>/admin</code></small></li>
+          <li class="no" data-route="4"><code>GET https://other.example.net/</code><small><b>refused</b> followed redirect to an unlisted host</small></li>
+          <li class="no" data-route="5"><code>GET /api/payments/1</code><small><b>refused</b> a <code>deny</code> rule wins</small></li>
+        </ul>
+        <button type="button" class="button" id="boundary-replay" hidden>Send them again</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap section" aria-labelledby="notice-title">
+    <div class="head" data-reveal>
+      <p class="kicker">Read this first</p>
+      <h2 id="notice-title">What it cannot do for you</h2>
+    </div>
+    <div class="notice">
+      <article class="card " data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>
+        <h3>It cannot grant permission</h3>
+        <p>Test only systems you own or have written permission to test. The gateway enforces the scope you write down. It cannot tell whether anyone agreed to it.</p>
+      </article>
+      <article class="card " data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+        <h3>It is a proxy, not a sandbox</h3>
+        <p>A tool that opens its own connections, ignores the proxy settings or uses UDP goes around it. If you need a guarantee, also block direct outbound traffic from the machine or container.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="features" class="wrap section" aria-labelledby="features-title">
+    <div class="head" data-reveal>
+      <p class="kicker">Features</p>
+      <h2 id="features-title">Restrict, hold, record.</h2>
+    </div>
+    <div class="bento">
+      <article class="card span3" data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>
+        <h3>Deny by default</h3>
+        <p>Hosts, schemes, ports, methods, paths and a time window in one JSON file. A path has to be in scope as sent, and after decoding and resolving dot segments. Unknown keys are errors, so a typo cannot widen the scope.</p>
+      </article>
+      <article class="card span3" data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></svg>
+        <h3>Sessions that stay alive</h3>
+        <p>Named identities add headers and cookies on their own hosts only. When a response looks logged out, the gateway logs in again and replays the request. If that fails, traffic is refused, not sent anonymously.</p>
+      </article>
+      <article class="card span2" data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.5 7a8 8 0 1 0 11 0"/></svg>
+        <h3>Kill switch</h3>
+        <p><code>scopetether kill</code> stops every gateway of this user from any terminal, including requests in flight. Traffic stays off until <code>resume</code>.</p>
+      </article>
+      <article class="card span2" data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/></svg>
+        <h3>Rate cap</h3>
+        <p>Requests per second and requests at once, for everything behind one gateway. Requests are spaced evenly. Refreshes and replays count too.</p>
+      </article>
+      <article class="card span2" data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7M9 8h3"/></svg>
+        <h3>A record of what was sent</h3>
+        <p>An append-only JSONL log, written before each request goes out. Known credentials are redacted. <code>export</code> turns it into a HAR file.</p>
+      </article>
+      <article class="card span3" data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        <h3>Sees inside HTTPS</h3>
+        <p>Paths and methods are checked inside the tunnel, with a CA made on your machine. It is never added to a trust store; <code>run</code> passes its path to one command at a time.</p>
+      </article>
+      <article class="card span3" data-reveal>
+        <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        <h3>Left out on purpose</h3>
+        <p>No scanning, fuzzing, request editing, anti-detection or CAPTCHA solving. HTTP/1.1 only: no WebSocket, HTTP/2-only clients or HTTP/3.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="wrap section" aria-labelledby="how-title">
+    <div class="head" data-reveal>
+      <p class="kicker">How it works</p>
+      <h2 id="how-title">Three steps</h2>
+    </div>
+    <ol class="steps" data-reveal>
+      <li><span class="num" aria-hidden="true">1</span><h3>Write the scope</h3><p><code>init</code> creates a file for one host, <code>GET</code>, <code>HEAD</code> and <code>OPTIONS</code> only, valid for 24 hours. Edit it to match your authorisation.</p></li>
+      <li><span class="num" aria-hidden="true">2</span><h3>Run the tool behind it</h3><p><code>run -- &lt;cmd&gt;</code> starts a gateway and sets the proxy and CA variables for that command.</p></li>
+      <li><span class="num" aria-hidden="true">3</span><h3>Keep the record</h3><p>The log says what was sent, what was refused and why. Export it as HAR for your report.</p></li>
+    </ol>
+  </section>
+
+  <section class="wrap section" aria-labelledby="output-title">
+    <div class="head" data-reveal>
+      <p class="kicker">Examples</p>
+      <h2 id="output-title">Real commands, real output</h2>
+      <p>From the example target in the repository. Its sessions end after four pages, and <code>/partner</code> redirects out of scope.</p>
+    </div>
+    <div class="outputs">
+      <figure class="console block" data-reveal>
+        <figcaption>A session renewed halfway through</figcaption>
+        <pre tabindex="0"><code>$ export ALICE_PASSWORD=demo-only
+$ npx scopetether run --identity alice \
+    -- curl -s "http://localhost:18110/account/order-[1-6]"
+<span class="g">session</span>  alice refreshed
+alice's order-1
+alice's order-2
+alice's order-3
+alice's order-4
+<span class="g">session</span>  alice refreshed
+alice's order-5
+alice's order-6
+scopetether: 9 sent, 0 refused, log in scopetether.jsonl</code></pre>
+      </figure>
+      <figure class="console block" data-reveal>
+        <figcaption>A redirect that goes nowhere</figcaption>
+        <pre tabindex="0"><code>$ npx scopetether run \
+    -- curl -sL http://localhost:18110/partner
+<span class="r">refused</span>  GET http://127.0.0.1:18110/partner  <span class="d">host-not-in-scope</span>
+scopetether: host-not-in-scope
+127.0.0.1 is not in the scope file
+scopetether: 1 sent, 1 refused, log in scopetether.jsonl</code></pre>
+      </figure>
+      <figure class="console block" data-reveal>
+        <figcaption>A scope file</figcaption>
+        <pre tabindex="0"><code>{
+  "engagement": "ACME web test, ref 2026-014",
+  "window": {
+    "from": "2026-12-28T09:00:00Z",
+    "to": "2027-01-10T18:00:00Z"
+  },
+  "allow": [
+    {
+      "host": "app.example.com",
+      "schemes": ["https"],
+      "methods": ["GET", "POST"],
+      "paths": ["/api/**", "/login"]
+    }
+  ],
+  "deny": [
+    { "host": "app.example.com",
+      "paths": ["/api/payments/**"] }
+  ],
+  "rate": { "requestsPerSecond": 5 }
+}</code></pre>
+      </figure>
+      <div class="card flags" data-reveal>
+        <h3>Commands</h3>
+        <dl>
+          <div><dt><code>init &lt;host&gt;</code></dt><dd>Write a starter scope file</dd></div>
+          <div><dt><code>check &lt;url&gt;</code></dt><dd>Is a request in scope?</dd></div>
+          <div><dt><code>start</code></dt><dd>Run the gateway on port 18100</dd></div>
+          <div><dt><code>run -- &lt;cmd&gt;</code></dt><dd>Run one command behind it</dd></div>
+          <div><dt><code>kill</code>, <code>resume</code></dt><dd>Kill switch on and off</dd></div>
+          <div><dt><code>export &lt;log&gt;</code></dt><dd>Make a HAR file</dd></div>
+          <div><dt><code>ca</code></dt><dd>Create or show the local CA</dd></div>
+        </dl>
+        <h3 class="gap">Exit codes</h3>
+        <dl class="codes">
+          <div><dt>0</dt><dd>Success</dd></div>
+          <div><dt>1</dt><dd><code>check</code>: out of scope</dd></div>
+          <div><dt>2</dt><dd>Usage or runtime error</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="wrap section" aria-labelledby="install-title">
+    <div class="head" data-reveal>
+      <p class="kicker">Install</p>
+      <h2 id="install-title">Put a tool behind it</h2>
+    </div>
+    <div class="tabs glass" data-tabs data-reveal>
+      <div class="panel" id="panel-run">
+        <h3>One command</h3>
+        <p>Works without installing first. Replace the host with one you are authorised to test.</p>
+        <div class="console">
+          <pre tabindex="0"><code id="snippet-run">npx scopetether init app.example.com --engagement "REF-1"
+npx scopetether run -- curl https://app.example.com/</code></pre>
+          <button type="button" class="copy" data-copy="snippet-run" aria-label="Copy the commands for one tool">Copy</button>
+        </div>
+      </div>
+      <div class="panel" id="panel-start">
+        <h3>Long-running</h3>
+        <p>Start it once and point tools at <code>http://127.0.0.1:18100</code>.</p>
+        <div class="console">
+          <pre tabindex="0"><code id="snippet-start">npm install -g scopetether
+scopetether init app.example.com --engagement "REF-1"
+scopetether start</code></pre>
+          <button type="button" class="copy" data-copy="snippet-start" aria-label="Copy the commands for a long-running gateway">Copy</button>
+        </div>
+      </div>
+      <div class="panel" id="panel-try">
+        <h3>Example target</h3>
+        <p>Try it on your own machine, with no other system involved.</p>
+        <div class="console">
+          <pre tabindex="0"><code id="snippet-try">git clone https://github.com/UjwalAKrishna/scopetether.git
+cd scopetether &amp;&amp; npm ci &amp;&amp; npm run build
+node examples/target.mjs &amp;
+export ALICE_PASSWORD=demo-only
+node dist/cli.js run --scope examples/scope.json --identity alice \
+  -- curl -s "http://localhost:18110/account/order-[1-6]"</code></pre>
+          <button type="button" class="copy" data-copy="snippet-try" aria-label="Copy the commands for the example target">Copy</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="demo" class="wrap section" aria-labelledby="demo-title">
+    <div class="head" data-reveal>
+      <p class="kicker">Demo</p>
+      <h2 id="demo-title">Watch it run</h2>
+    </div>
+    <div class="video ring" data-reveal>
+      <video controls muted playsinline preload="metadata" poster="poster.jpg?v=1" width="1920" height="1080">
+        <source src="demo.mp4?v=1" type="video/mp4">
+        <p>Your browser cannot play this video. <a href="demo.mp4?v=1">Download the demo (MP4)</a>.</p>
+      </video>
+    </div>
+  </section>
+
+  <section id="faq" class="wrap section narrow" aria-labelledby="faq-title">
+    <div class="head" data-reveal>
+      <p class="kicker">FAQ</p>
+      <h2 id="faq-title">Common questions</h2>
+    </div>
+    <div class="faq" data-reveal>
+      <details><summary>Which tools work with it?</summary><p>Tools that can use an HTTP proxy and be told to trust a CA. curl, wget, Python and Node are checked in CI. nuclei, sqlmap and ffuf have proxy options of their own, but have not been tested with it.</p></details>
+      <details><summary>Does it follow redirects?</summary><p>No. The tool does, and its next request is checked like any other. If the new address is out of scope, the gateway answers and nothing is sent.</p></details>
+      <details><summary>Do I have to install its CA?</summary><p>No, and it is better not to. <code>run</code> gives the CA path to one command through environment variables. Some clients need it as a flag; the <a href="https://github.com/UjwalAKrishna/scopetether#https-and-the-local-ca">README lists them</a>.</p></details>
+      <details><summary>Does it change my tool's requests?</summary><p>The URL and body go out as the tool wrote them. Credentials of an identity are added, and connection headers are replaced. Malformed requests and header order are not preserved.</p></details>
+      <details><summary>What is in the log?</summary><p>Method, URL, headers, sizes, times and the address reached. Known credentials are redacted, other secrets in URLs are not, so treat it as confidential. Bodies are logged only with <code>--log-bodies</code>.</p></details>
+      <details><summary>Can others on my network use the gateway?</summary><p>No. It listens on <code>127.0.0.1</code> only. Other processes on the same machine can use it while it runs.</p></details>
+    </div>
+  </section>
+
+  <section class="wrap section" aria-labelledby="cta-title">
+    <div class="ring cta" data-reveal>
+      <div class="cta-inner">
+        <h2 id="cta-title">Write the scope down once. Let the proxy hold it.</h2>
+        <p>Found a request that gets past the scope check? Please report it privately; the security policy says how.</p>
+        <div class="console compact">
+          <pre tabindex="0"><code id="cta-command">npm install -g scopetether</code></pre>
+          <button type="button" class="copy" data-copy="cta-command" aria-label="Copy the install command">Copy</button>
+        </div>
+        <p class="actions">
+          <a class="button primary magnetic" href="https://github.com/UjwalAKrishna/scopetether">View on GitHub</a>
+          <a class="button magnetic" href="https://github.com/UjwalAKrishna/scopetether/issues">Report an issue</a>
+        </p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>For authorised testing only. Released under the <a href="https://github.com/UjwalAKrishna/scopetether/blob/main/LICENSE">MIT licence</a>.</p>
+    <ul>
+      <li><a href="https://github.com/UjwalAKrishna/scopetether">GitHub</a></li>
+      <li><a href="https://www.npmjs.com/package/scopetether">npm</a></li>
+      <li><a href="https://github.com/UjwalAKrishna/scopetether/issues">Issues</a></li>
+      <li><a href="https://github.com/UjwalAKrishna/scopetether/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="https://github.com/UjwalAKrishna/scopetether#readme">Documentation</a></li>
+    </ul>
+  </div>
+</footer>
+<p id="status" class="visually-hidden" role="status"></p>
+</body>
+</html>
