@@ -1,3 +1,193 @@
+<img src="assets/logo.svg" alt="" width="260">
+
 # scopetether
 
-Scope-and-session gateway for authorised security testing. See [SPEC.md](SPEC.md).
+A local proxy that keeps any security testing tool inside the authorised scope, holds its session, and logs every request.
+
+[![CI](https://img.shields.io/github/actions/workflow/status/UjwalAKrishna/scopetether/ci.yml?branch=main&label=CI)](https://github.com/UjwalAKrishna/scopetether/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/scopetether)](https://www.npmjs.com/package/scopetether)
+[![licence: MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
+
+```sh
+npm install -g scopetether
+```
+
+[![scopetether refusing out-of-scope requests, renewing a session and stopping a redirect](assets/demo.gif)](assets/demo.mp4)
+
+> **Authorised use only.** Test only systems you own or have written permission to test. scopetether enforces the scope you write down; it cannot tell whether that scope was granted. You are responsible for having permission and for following the law and the rules of the engagement.
+
+> **It is a proxy, not a sandbox.** A tool that opens its own network connections, ignores the proxy settings, or uses UDP, raw sockets or its own DNS lookups goes around scopetether completely. If you need a guarantee, also block direct outbound traffic from the machine or container the tool runs in.
+
+## Quick start
+
+Needs Node.js 22 or later.
+
+```sh
+npx scopetether init app.example.com --engagement "ACME web test, ref 2026-014"
+npx scopetether run -- curl https://app.example.com/
+npx scopetether run -- curl https://www.example.org/   # refused, never sent
+```
+
+`init` writes a `scope.json` that allows `GET`, `HEAD` and `OPTIONS` on that one host for 24 hours. Edit it to match what you are authorised to test. On Windows, see [the note on curl](#https-and-the-local-ca).
+
+To try everything on a target on your own machine, clone this repository, then:
+
+```sh
+npm ci && npm run build
+node examples/target.mjs          # in a second terminal
+export ALICE_PASSWORD=demo-only
+node dist/cli.js run --scope examples/scope.json --identity alice -- curl -s "http://localhost:18110/account/order-[1-6]"
+```
+
+The example site ends a session after four pages. The gateway notices, logs in again and replays the request, so all six pages arrive.
+
+## Usage
+
+| Command | What it does |
+| :-- | :-- |
+| `init <host\|url> --engagement <text>` | Write a starter scope file, valid for 24 hours |
+| `check [METHOD] <url>` | Say whether a request is in scope. `-` reads one request per line from stdin |
+| `start` | Run the gateway on `127.0.0.1:18100` until Ctrl-C |
+| `run -- <cmd> [args]` | Start a gateway on a free port, run one command behind it, exit with its code |
+| `kill` | Stop all traffic now, in every gateway of this user |
+| `resume` | Turn the kill switch off |
+| `export <log>` | Print a HAR 1.2 file made from a log. `-` reads stdin |
+| `ca` | Create or show the local CA |
+
+| Flag | Applies to | Meaning |
+| :-- | :-- | :-- |
+| `--scope <file>` | `init`, `check`, `start`, `run` | Scope file (default `scope.json`) |
+| `--identity <name>` | `start`, `run` | Identity for requests that do not name one |
+| `--port <n>` | `start`, `run` | Port on `127.0.0.1` |
+| `--log <file>` | `start`, `run` | Log file, appended to (default `scopetether.jsonl`) |
+| `--log-bodies` | `start`, `run` | Also log the first 64 KiB of each body |
+| `--out <file>` | `export` | Write to a file instead of stdout |
+| `--renew` | `ca` | Replace the CA |
+| `--json` | `check`, `ca` | Print JSON |
+
+Exit codes: `0` success, `1` `check` found a request out of scope, `2` usage, configuration or runtime error. `run` exits with the code of the command.
+
+```sh
+cat urls.txt | scopetether check --json -
+scopetether export scopetether.jsonl > session.har
+```
+
+## Scope file
+
+```json
+{
+  "engagement": "ACME web test, ref 2026-014",
+  "window": { "from": "2026-12-28T09:00:00Z", "to": "2027-01-10T18:00:00Z" },
+  "allow": [
+    {
+      "host": "app.example.com",
+      "schemes": ["https"],
+      "methods": ["GET", "POST"],
+      "paths": ["/api/**", "/login"]
+    },
+    { "host": "*.staging.example.com", "ports": [443, 8443] }
+  ],
+  "deny": [{ "host": "app.example.com", "paths": ["/api/payments/**"] }],
+  "rate": { "requestsPerSecond": 5, "maxConcurrent": 4 }
+}
+```
+
+- Everything not listed under `allow` is refused. `deny` wins over `allow`.
+- `engagement`, `window` and at least one `allow` rule are required. Dates need `Z` or an offset. A rule can have its own, narrower `window`.
+- `host` is an exact name, an IP address, or `*.name` for subdomains (not the name itself).
+- Left out, `methods` means `GET`, `HEAD` and `OPTIONS`; `ports` means 443 for https and 80 for http; `paths` means every path. In a `deny` rule, anything left out matches everything.
+- In paths, `*` matches within one segment and `**` across segments. `/api/**` also matches `/api`. Queries are not matched.
+- A path must be in scope as sent and also after decoding, resolving `..` and merging slashes. `/api/..%2fadmin` is refused if `/admin` is out of scope. Allowed requests go out exactly as the tool wrote them.
+- `rate` defaults to 10 requests per second and 10 at once. Requests are spaced evenly and wait their turn. The cap is per gateway.
+- `allowInvalidCertificates` lists hosts whose TLS certificate is not verified, for example a staging server with a self-signed one.
+- Unknown keys are errors, so a typo cannot widen the scope. The file is read once, at start-up.
+
+### Redirects
+
+The gateway does not follow redirects; the tool does, and its next request is checked like any other. If the new address is out of scope, the gateway answers `403` and nothing is sent, so cookies and tokens do not leave the scope either. The log marks each redirect as in or out of scope.
+
+A tool can still send its own credentials from one in-scope host to another. Credentials managed as an identity cannot do that.
+
+### Identities
+
+An identity holds credentials, so the tool does not have to. Values come from environment variables with `${NAME}`.
+
+```json
+"identities": {
+  "alice": {
+    "hosts": ["app.example.com"],
+    "headers": { "Authorization": "Bearer {{token}}" },
+    "loggedOut": { "status": [401], "location": "/login", "body": "Please sign in" },
+    "refresh": {
+      "url": "https://app.example.com/login",
+      "json": { "user": "alice", "password": "${ALICE_PASSWORD}" },
+      "capture": { "token": "json:data.token" }
+    }
+  }
+}
+```
+
+- Pick one with `--identity alice`, or per request with the header `X-Scopetether-Identity: alice`. The value `anonymous` sends a request without credentials. The header is never forwarded.
+- `headers` and `cookies` are added on the identity's own `hosts` only, and replace what the tool sent under the same name. In-scope hosts outside that list get the request without them.
+- `loggedOut` matches any of: a status, text contained in the `Location` of a redirect, text contained in the first 64 KiB of the body.
+- `refresh` is one request (`method` defaults to `POST`; body as `json`, `form` or `body`). It must be in scope itself. Cookies it sets are kept. `capture` takes values from the response with `json:<path>` or `header:<name>` for use as `{{name}}`. If the identity needs a captured value, or has no other credentials, the gateway logs in before the first request.
+- When a response looks logged out, traffic for that identity waits while the gateway refreshes and replays the request once. If that fails the request gets a `503`. After three failures in a row the identity stays paused until the gateway restarts, to avoid locking the account. Without a `refresh` it is paused at once. Nothing is sent anonymously instead.
+- Choose a pattern that only a dead session produces. If a page always answers 401, each request to it causes a refresh.
+
+### Refusals
+
+A refused request gets a short plain-text answer and the header `X-Scopetether-Refused` with the reason, such as `host-not-in-scope`, `excluded`, `outside-window`, `kill-switch` or `identity-paused`. For HTTPS, a host that is out of scope is refused at `CONNECT`; paths and methods are checked inside the tunnel.
+
+## Kill switch
+
+`scopetether kill` works from any terminal. Requests in flight are cut off within about 200 ms, new ones are refused, and no gateway starts until `scopetether resume`. It stops traffic, not the tool.
+
+## HTTPS and the local CA
+
+To check paths and methods inside HTTPS, scopetether decrypts it with a CA created on first use in `~/.scopetether` (or `SCOPETETHER_HOME`). The CA is valid for one year and is **not** added to any trust store. Keep `ca.key` private: whoever has it can impersonate sites to anything that trusts this CA. For the same reason, prefer trusting it per command, as `run` does, over installing it system-wide.
+
+`run` sets `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and lower-case forms), an empty `NO_PROXY`, `NODE_USE_ENV_PROXY`, and the CA path in `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE` and `SCOPETETHER_CA`.
+
+Not every client reads these:
+
+| Client | What to do |
+| :-- | :-- |
+| curl on Linux, Python `urllib`, Node `fetch` | Nothing; checked in CI |
+| wget on Ubuntu | Add `--ca-certificate="$SCOPETETHER_CA"`; checked in CI |
+| curl on Windows (Schannel) | Add `--ssl-no-revoke --cacert "$SCOPETETHER_CA"`; tried by hand |
+| Other tools | Use their proxy and CA options with `$SCOPETETHER_PROXY` and `$SCOPETETHER_CA` |
+
+nuclei, sqlmap and ffuf have proxy options of their own, but have not been tested with scopetether.
+
+If a client does not trust the CA, the gateway prints that a tunnel closed without a request.
+
+## Log
+
+The log is JSONL and only ever appended to. A `request` record is written before anything is sent; if it cannot be written, the request is not sent. A `response`, `error` or `refused` record follows.
+
+Values of `Authorization`, `Cookie`, `Set-Cookie`, common API key headers, identity headers, and any known identity secret of four or more characters are replaced with `[redacted]`. Other secrets in URLs or bodies are not recognised, so treat logs and HAR files as confidential. Bodies are logged only with `--log-bodies`, and refresh bodies never. The file is not signed, so it is a record, not proof against tampering.
+
+HAR files contain the requests that were sent. Refusals are in the JSONL log only.
+
+## Limits
+
+- Only traffic sent to the proxy is covered; see the notice at the top.
+- HTTP/1.1 only. HTTP/2-only clients, HTTP/3 and gRPC do not work. WebSocket upgrades are refused.
+- Hosts are matched by name. An in-scope name is trusted wherever it resolves; the log records the address.
+- The `Host` header must match the URL, so virtual-host discovery is refused.
+- Requests are parsed and written again, so header order and malformed requests are not preserved. Tests for request smuggling do not work through it.
+- Request bodies are limited to 10 MiB. A target that is silent for 60 seconds gets a `504`.
+- The gateway listens on `127.0.0.1` without a password. Any process on the machine can use it while it runs, including its identities.
+- It does not scan, fuzz, edit requests, hide its traffic or solve CAPTCHAs.
+
+## Development
+
+TypeScript on Node.js, no runtime dependencies. X.509 certificates are written by a small encoder in `src/der.ts` and `src/ca.ts`. See [CONTRIBUTING.md](CONTRIBUTING.md). The behaviour is specified in [SPEC.md](SPEC.md).
+
+The website in `website/` is static: `npx wrangler pages deploy website --project-name scopetether`. When you change a file there, raise its `?v=` number.
+
+Security reports: [SECURITY.md](SECURITY.md).
+
+## Licence
+
+[MIT](LICENSE)
