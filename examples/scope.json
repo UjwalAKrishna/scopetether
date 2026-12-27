@@ -1,0 +1,25 @@
+{
+  "engagement": "Example target on this machine",
+  "window": { "from": "2026-01-01T00:00:00Z", "to": "2036-01-01T00:00:00Z" },
+  "allow": [
+    {
+      "host": "localhost",
+      "schemes": ["http"],
+      "ports": [18110],
+      "methods": ["GET", "HEAD", "POST"],
+      "paths": ["/login", "/partner", "/account/**"]
+    }
+  ],
+  "deny": [{ "host": "localhost", "paths": ["/account/delete**"] }],
+  "rate": { "requestsPerSecond": 5, "maxConcurrent": 2 },
+  "identities": {
+    "alice": {
+      "hosts": ["localhost"],
+      "loggedOut": { "status": [401], "location": "/login" },
+      "refresh": {
+        "url": "http://localhost:18110/login",
+        "form": { "user": "alice", "password": "${ALICE_PASSWORD}" }
+      }
+    }
+  }
+}
