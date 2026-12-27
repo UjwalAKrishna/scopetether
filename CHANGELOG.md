@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows Keep a Changelog and the project uses Semantic Versioning.
+
+## [1.0.0] - Unreleased
+
+Initial release.
+
+### Added
+
+- HTTP and HTTPS forward proxy on 127.0.0.1 with a deny-by-default scope file
+- Named identities with credential injection, session refresh and replay
+- Rate cap, concurrency cap and kill switch
+- Append-only JSONL log with redaction, and HAR 1.2 export
+- `run` to put one command behind the gateway, and a local CA per machine
