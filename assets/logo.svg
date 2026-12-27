@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 372 80" width="372" height="80" role="img" aria-labelledby="t">
+  <title id="t">scopetether</title>
+  <g fill="none" stroke-linecap="round" stroke-width="6">
+    <path stroke="#7a8794" d="M57 21a27 27 0 1 0 6 32"/>
+    <path stroke="#2f7fd6" d="M38 40 62 32"/>
+  </g>
+  <circle cx="38" cy="40" r="6" fill="#7a8794"/>
+  <circle cx="64" cy="31" r="7" fill="#2f7fd6"/>
+  <text x="88" y="54" textLength="270" lengthAdjust="spacingAndGlyphs" font-family="ui-monospace,'Cascadia Mono','SF Mono',Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="42" font-weight="700" fill="#7a8794">scope<tspan fill="#2f7fd6">tether</tspan></text>
+</svg>
