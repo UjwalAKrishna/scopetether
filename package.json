@@ -1,0 +1,52 @@
+{
+  "name": "scopetether",
+  "version": "1.0.0",
+  "description": "Local proxy that holds any security testing tool to an authorised scope, keeps its session alive and logs every request.",
+  "type": "module",
+  "bin": {
+    "scopetether": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UjwalAKrishna/scopetether.git"
+  },
+  "homepage": "https://scopetether.pages.dev",
+  "bugs": {
+    "url": "https://github.com/UjwalAKrishna/scopetether/issues"
+  },
+  "license": "MIT",
+  "author": "Ujwal A Krishna",
+  "keywords": [
+    "security",
+    "security-testing",
+    "pentest",
+    "authorized-testing",
+    "scope",
+    "forward-proxy",
+    "https-proxy",
+    "rate-limit",
+    "audit-log",
+    "har",
+    "ai-agents",
+    "cli"
+  ],
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
