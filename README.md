@@ -171,6 +171,8 @@ A refused request gets a short plain-text answer and the header `X-Scopetether-R
 
 `scopetether kill` works from any terminal. Requests in flight are cut off within about 200 ms, new ones are refused, and no gateway starts until `scopetether resume`. It stops traffic, not the tool.
 
+To end the gateway itself, press Ctrl-C. On Windows, Ctrl-Break and closing the window work too. Requests in flight are cut off and the log ends with a `stop` record.
+
 ## HTTPS and the local CA
 
 To check paths and methods inside HTTPS, scopetether decrypts it with a CA created on first use in `~/.scopetether` (or `SCOPETETHER_HOME`). The CA is valid for one year and is **not** added to any trust store. Keep `ca.key` private: whoever has it can impersonate sites to anything that trusts this CA. For the same reason, prefer trusting it per command, as `run` does, over installing it system-wide.
