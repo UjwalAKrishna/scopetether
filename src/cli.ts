@@ -11,7 +11,7 @@ import { parseLog, toHar } from "./har.ts";
 import { KillSwitch } from "./killswitch.ts";
 import { type LogRecord, SessionLog } from "./log.ts";
 import { proxyEnvironment, runChild } from "./run.ts";
-import { evaluate, loadConfig, parseConfig } from "./scope.ts";
+import { evaluate, loadConfig, parseConfig, withinWindow } from "./scope.ts";
 import { parseAuthority, parseTarget } from "./target.ts";
 
 const HELP = `Usage: scopetether <command> [flags]
@@ -20,7 +20,7 @@ A local proxy that holds any security testing tool to an authorised scope.
 Only test systems you have written permission to test.
 
 Commands:
-  init <host|url>        Write a starter scope file, valid for 24 hours
+  init <host|url|cidr>   Write a starter scope file, valid for 24 hours
   check [METHOD] <url>   Say whether a request is in scope ("-" reads lines from stdin)
   start                  Run the gateway until Ctrl-C
   run -- <cmd> [args]    Run one command behind a gateway
@@ -175,7 +175,7 @@ async function init(rest: string[], values: Values): Promise<number> {
   if (/^https?:\/\//i.test(site)) {
     const { scheme, host, port } = parseTarget(site);
     rule = { host, schemes: [scheme], ports: [port] };
-  } else if (site.startsWith("*.")) {
+  } else if (site.startsWith("*.") || site.includes("/")) {
     rule = { host: site };
   } else {
     const { host } = parseAuthority(site, "http");
@@ -365,6 +365,14 @@ async function openGateway(
   if (now < config.window.from) {
     say(
       `The engagement window opens at ${new Date(config.window.from).toISOString()}; requests are refused until then.`,
+    );
+  }
+  const { daily } = config.window;
+  if (daily) {
+    const closed =
+      now >= config.window.from && !withinWindow(config.window, now);
+    say(
+      `Requests are refused outside ${daily.label}${closed ? ", which is now" : ""}.`,
     );
   }
   return {

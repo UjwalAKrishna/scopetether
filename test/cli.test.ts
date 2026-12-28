@@ -103,6 +103,27 @@ test("init writes a scope file that check accepts, once", async () => {
   );
 });
 
+test("init accepts a range, and start names the daily hours", async () => {
+  const made = await cli([
+    ...["init", "10.0.8.0/22", "--scope", "range.json"],
+    ...["--engagement", "TEST-1"],
+  ]);
+  assert.equal(made.code, 0, made.stderr);
+  const check = (url: string) => cli(["check", "--scope", "range.json", url]);
+  assert.equal((await check("http://10.0.9.1/")).code, 0);
+  assert.equal((await check("http://10.0.12.1/")).code, 1);
+
+  const file = join(dir, "range.json");
+  const scope = JSON.parse(await readFile(file, "utf8"));
+  const daily = { from: "00:00", to: "24:00", timeZone: "UTC" };
+  scope.window.daily = daily;
+  await writeFile(file, JSON.stringify(scope));
+  const args = ["run", "--scope", "range.json", "--", process.execPath, "-v"];
+  const ran = await cli(args);
+  assert.equal(ran.code, 0, ran.stderr);
+  assert.match(ran.stderr, /refused outside 00:00-24:00 UTC\.\n/);
+});
+
 async function writeScope(port: number) {
   await writeFile(
     join(dir, "scope.json"),
