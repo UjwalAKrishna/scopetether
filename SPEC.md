@@ -59,6 +59,7 @@ source. Development: TypeScript, Biome, `@types/node`.
   answers that change between requests.
 - WebSocket: refusals, identity on the handshake, tunnels for `ws` and `wss`, rate cap, kill switch, log record.
 - Command line: every command, exit codes, `run` with a real child process.
+- Windows: Ctrl-C, Ctrl-Break and closing the window, sent to a gateway in a console of its own.
 - CI on Linux, macOS and Windows, plus curl, wget, Python and Node clients through `run` on Linux.
 
 ## Left out

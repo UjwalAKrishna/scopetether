@@ -14,5 +14,6 @@ Initial release.
 - Named identities with credential injection, session refresh and replay
 - WebSocket to hosts and paths in scope, with frame counts in the log
 - Rate cap, concurrency cap and kill switch
+- A clean stop on Ctrl-C, and on Windows also on Ctrl-Break and when the window is closed
 - Append-only JSONL log with redaction, and HAR 1.2 export
 - `run` to put one command behind the gateway, and a local CA per machine

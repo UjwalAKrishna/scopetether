@@ -180,7 +180,7 @@ function read(request: http.ClientRequest, body?: string): Promise<Reply> {
 
 /** Sends a request through the gateway the way a proxy-aware client does. */
 export async function ask(
-  { port }: Running,
+  { port }: Pick<Running, "port">,
   url: string,
   { method = "GET", headers = {}, body, signal }: Ask = {},
 ): Promise<Reply> {
