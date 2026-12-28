@@ -16,7 +16,7 @@ export type LogEvent =
       version: string;
       engagement: string;
       scopeSha256: string;
-      window: { from: string; to: string };
+      window: { from: string; to: string; daily?: string };
       identity: string | null;
     }
   | { event: "stop" }

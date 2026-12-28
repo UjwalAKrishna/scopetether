@@ -1,6 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import {
+  isLoopback,
+  isPublic,
+  parseRange,
+  rangeContains,
+  startOf,
+} from "./address.ts";
+import {
   defaultPort,
   parseAuthority,
   parseTarget,
@@ -14,6 +21,17 @@ export class ConfigError extends Error {}
 export interface TimeWindow {
   from: number;
   to: number;
+  daily: DailyWindow | undefined;
+}
+
+/** Hours that come back every day, by the clock on the wall of one time zone. */
+export interface DailyWindow {
+  /** Minutes after midnight. `to` is smaller than `from` when the window runs past midnight. */
+  from: number;
+  to: number;
+  /** As written in the scope file, for messages. */
+  label: string;
+  clock: Intl.DateTimeFormat;
 }
 
 interface Rule {
@@ -77,6 +95,7 @@ export type DenyReason =
   | "port-not-in-scope"
   | "method-not-in-scope"
   | "path-not-in-scope"
+  | "address-not-in-scope"
   | "excluded";
 
 export type Decision =
@@ -175,16 +194,67 @@ function instant(value: unknown, at: string): number {
   return time;
 }
 
+function timeOfDay(value: unknown, at: string): number {
+  const raw = text(value, at);
+  const [, hours, minutes] = /^([01]\d|2[0-4]):([0-5]\d)$/.exec(raw) ?? [];
+  const time = Number(hours) * 60 + Number(minutes);
+  if (hours === undefined || time > 24 * 60) {
+    fail(at, `"${raw}" must be a time from 00:00 to 24:00`);
+  }
+  return time;
+}
+
+function dailyWindow(value: unknown, at: string): DailyWindow {
+  const fields = object(value, at, ["from", "to", "timeZone"]);
+  const from = timeOfDay(fields.from, `${at}.from`);
+  const to = timeOfDay(fields.to, `${at}.to`);
+  if (from === to) fail(at, '"from" and "to" must differ');
+  if (from === 24 * 60) fail(`${at}.from`, "write midnight as 00:00");
+  // Without a time zone the hours would depend on the machine.
+  const timeZone = text(fields.timeZone, `${at}.timeZone`);
+  let clock: Intl.DateTimeFormat;
+  try {
+    clock = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+  } catch {
+    fail(
+      `${at}.timeZone`,
+      `"${timeZone}" is not a time zone; use a name like Europe/Berlin or UTC`,
+    );
+  }
+  return { from, to, label: `${fields.from}-${fields.to} ${timeZone}`, clock };
+}
+
 function timeWindow(value: unknown, at: string): TimeWindow {
-  const fields = object(value, at, ["from", "to"]);
+  const fields = object(value, at, ["from", "to", "daily"]);
   const from = instant(fields.from, `${at}.from`);
   const to = instant(fields.to, `${at}.to`);
   if (to <= from) fail(at, '"to" must be later than "from"');
-  return { from, to };
+  const daily = optional(fields.daily, `${at}.daily`, dailyWindow);
+  return { from, to, daily };
+}
+
+function addressRange(raw: string, at: string): string {
+  const range = parseRange(raw);
+  if (!range) fail(at, `"${raw}" is not a CIDR range such as 10.0.0.0/24`);
+  const start = startOf(range);
+  // Someone who writes 10.0.0.5/24 may have meant one host or all of them.
+  if (start !== startOf({ ...range, prefix: range.bytes.length * 8 })) {
+    fail(
+      at,
+      `"${raw}" is not the start of a range; did you mean ${start}/${range.prefix}?`,
+    );
+  }
+  return `${start}/${range.prefix}`;
 }
 
 function hostPattern(value: unknown, at: string): string {
   const raw = text(value, at);
+  if (raw.includes("/")) return addressRange(raw, at);
   const wildcard = raw.startsWith("*.");
   const name = wildcard ? raw.slice(2) : raw;
   if (name.includes("*")) {
@@ -223,6 +293,19 @@ function scheme(value: unknown, at: string): Scheme {
   return value;
 }
 
+/** Larger blocks are not something one engagement covers, but a typo such as /2 for /24. */
+function allowedHost(value: unknown, at: string): string {
+  const pattern = hostPattern(value, at);
+  const range = pattern.includes("/") ? parseRange(pattern) : undefined;
+  if (range) {
+    const shortest = range.bytes.length === 4 ? 8 : 32;
+    if (range.prefix < shortest) {
+      fail(at, `"${pattern}" is too broad; use /${shortest} or longer`);
+    }
+  }
+  return pattern;
+}
+
 /** `*` matches within a segment, `**` across segments, and `/api/**` also matches `/api`. */
 function pathPattern(ignoreCase: boolean) {
   return (value: unknown, at: string): RegExp => {
@@ -256,7 +339,7 @@ function allowRule(value: unknown, at: string): AllowRule {
     "window",
   ]);
   return {
-    host: hostPattern(fields.host, `${at}.host`),
+    host: allowedHost(fields.host, `${at}.host`),
     schemes: optional(fields.schemes, `${at}.schemes`, (v, a) =>
       list(v, a, scheme),
     ),
@@ -489,17 +572,31 @@ export async function loadConfig(
   return { config: parseConfig(value), source };
 }
 
+/** Whether a rule names an address or a range instead of a host name. */
+const isAddressPattern = (pattern: string) =>
+  pattern.includes("/") || isIP(pattern) !== 0;
+
+/** Ranges match requests to an address only. Where a name leads is for `evaluateAddress`. */
 export function hostMatches(pattern: string, host: string): boolean {
+  if (isAddressPattern(pattern)) return rangeContains(pattern, host);
   return pattern.startsWith("*.")
     ? host.endsWith(pattern.slice(1)) && host.length > pattern.length - 1
     : pattern === host;
 }
 
-const within = (window: TimeWindow, now: number) =>
-  now >= window.from && now < window.to;
+function withinDaily({ from, to, clock }: DailyWindow, now: number): boolean {
+  const [hours = 0, minutes = 0] = clock.format(now).split(":").map(Number);
+  const time = hours * 60 + minutes;
+  return from < to ? time >= from && time < to : time >= from || time < to;
+}
 
-const show = (window: TimeWindow) =>
-  `${new Date(window.from).toISOString()} to ${new Date(window.to).toISOString()}`;
+export const withinWindow = (window: TimeWindow, now: number): boolean =>
+  now >= window.from &&
+  now < window.to &&
+  (!window.daily || withinDaily(window.daily, now));
+
+const show = ({ from, to, daily }: TimeWindow) =>
+  `${new Date(from).toISOString()} to ${new Date(to).toISOString()}${daily ? `, daily ${daily.label}` : ""}`;
 
 function deny(reason: DenyReason, detail: string): Decision {
   return { allowed: false, reason, detail };
@@ -513,7 +610,7 @@ function candidates(
   { scheme, host, port }: Endpoint,
   now: number | undefined,
 ): AllowRule[] | Decision {
-  if (now !== undefined && !within(config.window, now)) {
+  if (now !== undefined && !withinWindow(config.window, now)) {
     return deny(
       "outside-window",
       `the engagement window is ${show(config.window)}`,
@@ -535,7 +632,8 @@ function candidates(
     );
   }
   const open = byPort.filter(
-    (rule) => now === undefined || !rule.window || within(rule.window, now),
+    (rule) =>
+      now === undefined || !rule.window || withinWindow(rule.window, now),
   );
   if (open.length === 0) {
     return deny("outside-window", `no rule for ${host} is active right now`);
@@ -551,6 +649,68 @@ export function evaluateEndpoint(
 ): Decision {
   const rules = candidates(config, endpoint, now);
   return Array.isArray(rules) ? { allowed: true } : rules;
+}
+
+function isExcluded(
+  config: Config,
+  method: string,
+  { scheme, host, port }: Endpoint,
+  variants: string[],
+): boolean {
+  return config.deny.some(
+    (rule) =>
+      hostMatches(rule.host, host) &&
+      (rule.schemes?.includes(scheme) ?? true) &&
+      (rule.ports?.includes(port) ?? true) &&
+      (rule.methods?.includes(method) ?? true) &&
+      variants.some((variant) =>
+        rule.paths.some(
+          (path) => path.test(variant) || path.test(variant.replace(/\/$/, "")),
+        ),
+      ),
+  );
+}
+
+/**
+ * Decides whether a request that `evaluate` allowed may go to an address its host name resolves to.
+ * If the scope lists addresses, it has to be one of them. If it lists names only, it has to be a
+ * public one, so that a name cannot be pointed at this machine or the local network.
+ */
+export function evaluateAddress(
+  config: Config,
+  method: string,
+  target: Target,
+  address: string,
+  now: number,
+): Decision {
+  const { host } = target;
+  if (isIP(host) !== 0) return { allowed: true };
+  const leads = `${host} resolves to ${address}`;
+  const variants = pathVariants(target.path) ?? [];
+  if (isExcluded(config, method, { ...target, host: address }, variants)) {
+    return deny("excluded", `${leads}, which matches a deny rule`);
+  }
+  const isLocalName = host === "localhost" || host.endsWith(".localhost");
+  if (isLocalName && isLoopback(address)) return { allowed: true };
+  const listed = config.allow.filter((rule) => isAddressPattern(rule.host));
+  if (listed.length === 0) {
+    return isPublic(address)
+      ? { allowed: true }
+      : deny(
+          "address-not-in-scope",
+          `${leads}, which is not a public address; list it under "allow" if it is in scope`,
+        );
+  }
+  return listed.some(
+    (rule) =>
+      rangeContains(rule.host, address) &&
+      (!rule.window || withinWindow(rule.window, now)),
+  )
+    ? { allowed: true }
+    : deny(
+        "address-not-in-scope",
+        `${leads}, which is not one of the addresses in the scope file`,
+      );
 }
 
 /** Decides one request. Without `now`, time windows are not checked. */
@@ -574,20 +734,7 @@ export function evaluate(
   if (!variants) {
     return deny("path-not-in-scope", "the path is encoded too many times");
   }
-  const { scheme, host, port } = target;
-  const excluded = config.deny.some(
-    (rule) =>
-      hostMatches(rule.host, host) &&
-      (rule.schemes?.includes(scheme) ?? true) &&
-      (rule.ports?.includes(port) ?? true) &&
-      (rule.methods?.includes(method) ?? true) &&
-      variants.some((variant) =>
-        rule.paths.some(
-          (path) => path.test(variant) || path.test(variant.replace(/\/$/, "")),
-        ),
-      ),
-  );
-  if (excluded) {
+  if (isExcluded(config, method, target, variants)) {
     return deny("excluded", `${target.path} matches a deny rule`);
   }
   const outside = variants.find(
@@ -598,7 +745,7 @@ export function evaluate(
     return deny(
       "path-not-in-scope",
       outside === target.path
-        ? `${target.path} is not in scope for ${host}`
+        ? `${target.path} is not in scope for ${target.host}`
         : `${target.path} can be read as ${outside}, which is not in scope`,
     );
   }

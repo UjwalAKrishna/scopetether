@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { type LookupAddress, lookup as systemLookup } from "node:dns";
 import { once } from "node:events";
 import * as http from "node:http";
 import * as https from "node:https";
@@ -34,6 +35,7 @@ import {
   ConfigError,
   type Decision,
   evaluate,
+  evaluateAddress,
   evaluateEndpoint,
   hostMatches,
 } from "./scope.ts";
@@ -119,6 +121,8 @@ interface Outgoing {
   body: Buffer;
   signal: AbortSignal;
 }
+
+type Connected = Outgoing & { addresses: LookupAddress[] };
 
 interface Exchange {
   response: http.IncomingMessage;
@@ -294,6 +298,7 @@ export class Gateway {
       window: {
         from: new Date(config.window.from).toISOString(),
         to: new Date(config.window.to).toISOString(),
+        ...(config.window.daily && { daily: config.window.daily.label }),
       },
       identity: identity ?? null,
     });
@@ -715,8 +720,9 @@ export class Gateway {
     let started = false;
     try {
       // Time has passed in the queue, so everything is checked again.
-      if (killSwitch.isOn()) throw this.#killed();
       this.#refuseUnless(evaluate(config, method, target, Date.now()));
+      const addresses = await this.#resolve(method, target, signal);
+      if (killSwitch.isOn()) throw this.#killed();
       const type =
         outgoing.headers.find(
           ([n]) => n.toLowerCase() === "content-type",
@@ -736,7 +742,7 @@ export class Gateway {
       });
       started = true;
       const begin = performance.now();
-      const response = await this.#open(outgoing);
+      const response = await this.#open({ ...outgoing, addresses });
       const headers = pairs(response.rawHeaders);
       const remoteAddress = response.socket.remoteAddress ?? null;
       return {
@@ -771,9 +777,56 @@ export class Gateway {
     }
   }
 
-  #open(outgoing: Outgoing): Promise<http.IncomingMessage> {
-    const { method, target, headers, body, signal } = outgoing;
-    const { config, lookup } = this.#options;
+  /** Resolves a host name once and keeps the addresses that are in scope. */
+  async #resolve(
+    method: string,
+    target: Target,
+    signal: AbortSignal,
+  ): Promise<LookupAddress[]> {
+    const { host } = target;
+    const family = isIP(host);
+    if (family !== 0) return [{ address: host, family }];
+    signal.throwIfAborted();
+    const { config, lookup = systemLookup as LookupFunction } = this.#options;
+    const found = await new Promise<LookupAddress[]>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      lookup(host, { all: true }, (error, answer) => {
+        signal.removeEventListener("abort", onAbort);
+        if (error) {
+          reject(
+            new Refusal(
+              502,
+              "name-not-resolved",
+              `${host} could not be resolved: ${error.code ?? error.message}`,
+            ),
+          );
+        } else {
+          resolve(
+            typeof answer === "string"
+              ? [{ address: answer, family: isIP(answer) }]
+              : answer,
+          );
+        }
+      });
+    });
+    const now = Date.now();
+    const decisions = found.map((entry) => ({
+      entry,
+      decision: evaluateAddress(config, method, target, entry.address, now),
+    }));
+    const allowed = decisions.filter(({ decision }) => decision.allowed);
+    if (allowed.length === 0) {
+      const [first] = decisions;
+      if (first) this.#refuseUnless(first.decision);
+      throw new Refusal(502, "name-not-resolved", `${host} has no address`);
+    }
+    return allowed.map(({ entry }) => entry);
+  }
+
+  #open(outgoing: Connected): Promise<http.IncomingMessage> {
+    const { method, target, headers, body, signal, addresses } = outgoing;
+    const { config } = this.#options;
     const options: https.RequestOptions = {
       // A fresh agent: one connection per request, and no proxy settings from the environment.
       agent: false,
@@ -786,7 +839,12 @@ export class Gateway {
         ...headers,
         ["Connection", "close"],
       ].flat(),
-      ...(lookup && { lookup }),
+      // The name is not looked up again, so it cannot lead anywhere but to a checked address.
+      lookup: (_, { all }, callback) => {
+        const [first] = addresses;
+        if (all) callback(null, addresses);
+        else callback(null, first?.address ?? "", first?.family);
+      },
     };
     if (target.scheme === "https") {
       options.servername = isIP(target.host) === 0 ? target.host : "";

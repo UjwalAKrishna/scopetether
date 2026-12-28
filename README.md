@@ -45,7 +45,7 @@ The example site ends a session after four pages. The gateway notices, logs in a
 
 | Command | What it does |
 | :-- | :-- |
-| `init <host\|url> --engagement <text>` | Write a starter scope file, valid for 24 hours |
+| `init <host\|url\|cidr> --engagement <text>` | Write a starter scope file, valid for 24 hours |
 | `check [METHOD] <url>` | Say whether a request is in scope. `-` reads one request per line from stdin |
 | `start` | Run the gateway on `127.0.0.1:18100` until Ctrl-C |
 | `run -- <cmd> [args]` | Start a gateway on a free port, run one command behind it, exit with its code |
@@ -94,13 +94,32 @@ scopetether export scopetether.jsonl > session.har
 
 - Everything not listed under `allow` is refused. `deny` wins over `allow`.
 - `engagement`, `window` and at least one `allow` rule are required. Dates need `Z` or an offset. A rule can have its own, narrower `window`.
-- `host` is an exact name, an IP address, or `*.name` for subdomains (not the name itself).
+- A `window` can have hours that come back every day: `"daily": { "from": "22:00", "to": "06:00", "timeZone": "Europe/Berlin" }`. They are read on the clock of that time zone, so they follow daylight saving. `timeZone` is required; `to` is not included, may be `24:00`, and may be earlier than `from` to run past midnight.
+- `host` is an exact name, `*.name` for subdomains (not the name itself), an IP address, or a CIDR range such as `10.0.8.0/22`. In `allow`, a range is at most a /8 (IPv4) or a /32 (IPv6).
 - Left out, `methods` means `GET`, `HEAD` and `OPTIONS`; `ports` means 443 for https and 80 for http; `paths` means every path. In a `deny` rule, anything left out matches everything.
 - In paths, `*` matches within one segment and `**` across segments. `/api/**` also matches `/api`. Queries are not matched.
 - A path must be in scope as sent and also after decoding, resolving `..` and merging slashes. `/api/..%2fadmin` is refused if `/admin` is out of scope. Allowed requests go out exactly as the tool wrote them.
 - `rate` defaults to 10 requests per second and 10 at once. Requests are spaced evenly and wait their turn. The cap is per gateway.
 - `allowInvalidCertificates` lists hosts whose TLS certificate is not verified, for example a staging server with a self-signed one.
 - Unknown keys are errors, so a typo cannot widen the scope. The file is read once, at start-up.
+
+### Names and addresses
+
+A request to an IP address needs an address or range under `allow`. A request to a name needs the name under `allow`, even if it resolves into an allowed range. Then the gateway resolves the name once, checks the result, and connects to a checked address without asking again, so changing the DNS answer in between has no effect. Where a name may lead depends on what the file lists:
+
+| The scope file has | A name in scope may lead to |
+| :-- | :-- |
+| names only | public addresses |
+| at least one address or range under `allow` | those addresses only, whatever ports and paths their rules have |
+| an address or range under `deny` | not there, for the requests that rule matches |
+
+`localhost` may always lead to the loopback address. Otherwise the request is refused with `address-not-in-scope`, so a site on a private network needs its range next to its name:
+
+```json
+"allow": [{ "host": "intranet.example.com" }, { "host": "10.0.8.0/22", "ports": [443] }]
+```
+
+If an engagement covers both an internal range and public sites whose addresses change, use two scope files. `scopetether check` does not look names up, so it cannot report this.
 
 ### Redirects
 
@@ -136,7 +155,7 @@ An identity holds credentials, so the tool does not have to. Values come from en
 
 ### Refusals
 
-A refused request gets a short plain-text answer and the header `X-Scopetether-Refused` with the reason, such as `host-not-in-scope`, `excluded`, `outside-window`, `kill-switch` or `identity-paused`. For HTTPS, a host that is out of scope is refused at `CONNECT`; paths and methods are checked inside the tunnel.
+A refused request gets a short plain-text answer and the header `X-Scopetether-Refused` with the reason, such as `host-not-in-scope`, `address-not-in-scope`, `excluded`, `outside-window`, `kill-switch` or `identity-paused`. For HTTPS, a host that is out of scope is refused at `CONNECT`; paths and methods are checked inside the tunnel.
 
 ## Kill switch
 
@@ -173,7 +192,7 @@ HAR files contain the requests that were sent. Refusals are in the JSONL log onl
 
 - Only traffic sent to the proxy is covered; see the notice at the top.
 - HTTP/1.1 only. HTTP/2-only clients, HTTP/3 and gRPC do not work. WebSocket upgrades are refused.
-- Hosts are matched by name. An in-scope name is trusted wherever it resolves; the log records the address.
+- With names only in the scope file, a name is trusted at any public address; the log records which one. List the addresses to pin them.
 - The `Host` header must match the URL, so virtual-host discovery is refused.
 - Requests are parsed and written again, so header order and malformed requests are not preserved. Tests for request smuggling do not work through it.
 - Request bodies are limited to 10 MiB. A target that is silent for 60 seconds gets a `504`.
