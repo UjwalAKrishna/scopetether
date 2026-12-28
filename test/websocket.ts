@@ -80,7 +80,7 @@ export async function socketSite(
         frame("ready", { masked: false }),
       ]),
     );
-    socket.on("data", (chunk) => {
+    socket.on("data", (chunk: Buffer) => {
       if (((chunk[0] ?? 0) & 0x0f) === 8) {
         socket.end(frame("\x03\xe8", { opcode: 8, masked: false }));
       } else {
@@ -112,7 +112,7 @@ function client(socket: Socket): Client {
   let received = "";
   let changed = () => {};
   socket.on("error", () => {});
-  socket.on("data", (chunk) => {
+  socket.on("data", (chunk: Buffer) => {
     received += chunk.toString("latin1");
     changed();
   });
