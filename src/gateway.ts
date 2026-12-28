@@ -13,6 +13,7 @@ import type { Duplex } from "node:stream";
 import { TLSSocket } from "node:tls";
 import * as zlib from "node:zlib";
 import { type CertificateAuthority, LeafIssuer } from "./ca.ts";
+import { FrameCounter } from "./frames.ts";
 import {
   type Credentials,
   IdentitySession,
@@ -58,6 +59,13 @@ const MAX_REQUEST_BODY = 10 * 1024 * 1024;
 const PEEK_BYTES = 64 * 1024;
 const MAX_REFRESH_BODY = 1024 * 1024;
 const LOGGED_BODY_BYTES = 64 * 1024;
+/** How often an open WebSocket is checked against the time window. */
+const WINDOW_CHECK_MS = 1000;
+/** How long the other side of a WebSocket may take to hang up after the first one did. */
+const CLOSE_GRACE_MS = 2000;
+/** From RFC 6455, section 1.3. */
+const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const TLS_HANDSHAKE_RECORD = 0x16;
 
 /** Headers that belong to one connection, or that only the gateway may set. */
 const NOT_FORWARDED = new Set([
@@ -119,15 +127,32 @@ interface Outgoing {
   target: Target;
   headers: HeaderPairs;
   body: Buffer;
+  /** Set for a WebSocket handshake. */
+  upgrade: boolean;
   signal: AbortSignal;
+}
+
+/** The connection to the target after it agreed to switch protocols. */
+interface Upgraded {
+  socket: Socket;
+  head: Buffer;
+}
+
+interface Opened {
+  response: http.IncomingMessage;
+  upgraded?: Upgraded;
 }
 
 type Connected = Outgoing & { addresses: LookupAddress[] };
 
 interface Exchange {
+  id: string;
   response: http.IncomingMessage;
   headers: HeaderPairs;
-  /** Logs the response and frees the slot in the rate cap. */
+  upgraded: Upgraded | undefined;
+  /** Frees the slot in the rate cap. */
+  release: () => void;
+  /** Logs the response and frees the slot, which an open WebSocket keeps. */
   finish: (result: {
     bodySize: number;
     body?: CapturedBody | undefined;
@@ -137,6 +162,9 @@ interface Exchange {
 }
 
 class ClientGone extends Error {}
+
+const isWebSocket = (message: http.IncomingMessage) =>
+  /^websocket$/i.test(message.headers.upgrade ?? "");
 
 function pairs(raw: string[]): HeaderPairs {
   const result: HeaderPairs = [];
@@ -282,6 +310,11 @@ export class Gateway {
     this.#server.on("connect", (request, socket, head) =>
       this.#connect(request, socket, head),
     );
+    for (const server of [this.#server, this.#tunnelled]) {
+      server.on("upgrade", (request, socket, head) =>
+        this.#upgrade(request, socket as Socket, head),
+      );
+    }
     this.#server.on("connection", (socket) => this.#track(socket));
   }
 
@@ -373,9 +406,13 @@ export class Gateway {
       }
       endpoint = { scheme: "https", ...parseAuthority(authority, "https") };
       if (this.#options.killSwitch.isOn()) throw this.#killed();
-      this.#refuseUnless(
-        evaluateEndpoint(this.#options.config, endpoint, Date.now()),
-      );
+      const { config } = this.#options;
+      // What the client speaks inside is only known once the tunnel is open.
+      const plain: Endpoint = { ...endpoint, scheme: "http" };
+      const now = Date.now();
+      if (!evaluateEndpoint(config, plain, now).allowed) {
+        this.#refuseUnless(evaluateEndpoint(config, endpoint, now));
+      }
     } catch (error) {
       const refusal = this.#asRefusal(error);
       this.#log.write({
@@ -393,22 +430,39 @@ export class Gateway {
       );
       return;
     }
-    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-    if (head.length > 0) socket.unshift(head);
-    const secure = new TLSSocket(socket as Socket, {
-      isServer: true,
-      secureContext: this.#leaves.contextFor(endpoint.host),
-      ALPNProtocols: ["http/1.1"],
-    });
-    secure.on("error", () => secure.destroy());
     const tunnel: Tunnel = { endpoint, used: false };
-    secure.on("close", () => {
+    socket.on("close", () => {
       if (tunnel.used || this.#closing) return;
       this.#log.write({
         event: "error",
         detail: `a tunnel to ${authorityOf(endpoint)} closed without a request; does the client trust the scopetether CA?`,
       });
     });
+    const start = (first: Buffer) => {
+      socket.pause();
+      socket.unshift(first);
+      if (first[0] === TLS_HANDSHAKE_RECORD) {
+        this.#intercept(socket, tunnel);
+      } else {
+        // WebSocket clients open a tunnel for ws:// as well.
+        tunnel.endpoint = { ...endpoint, scheme: "http" };
+        this.#tunnels.set(socket, tunnel);
+        this.#tunnelled.emit("connection", socket);
+        socket.resume();
+      }
+    };
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (head.length > 0) start(head);
+    else socket.once("data", start);
+  }
+
+  #intercept(socket: Duplex, tunnel: Tunnel): void {
+    const secure = new TLSSocket(socket as Socket, {
+      isServer: true,
+      secureContext: this.#leaves.contextFor(tunnel.endpoint.host),
+      ALPNProtocols: ["http/1.1"],
+    });
+    secure.on("error", () => secure.destroy());
     this.#tunnels.set(secure, tunnel);
     this.#track(secure);
     this.#tunnelled.emit("connection", secure);
@@ -416,9 +470,24 @@ export class Gateway {
 
   // Requests
 
+  /** Node hands over the bare connection of any request that asks to switch protocols. */
+  #upgrade(request: http.IncomingMessage, socket: Socket, head: Buffer): void {
+    socket.on("error", () => socket.destroy());
+    const response = new http.ServerResponse(request);
+    response.shouldKeepAlive = false;
+    response.assignSocket(socket);
+    response.on("finish", () => {
+      response.detachSocket(socket);
+      socket.end(() => socket.destroy());
+    });
+    void this.#handle(request, response, head);
+  }
+
+  /** `head` is set when the request asks to switch protocols. */
   async #handle(
     request: http.IncomingMessage,
     response: http.ServerResponse,
+    head?: Buffer,
   ): Promise<void> {
     const id = this.#nextId();
     const method = request.method ?? "";
@@ -431,12 +500,13 @@ export class Gateway {
       if (!response.writableFinished) controller.abort(new ClientGone());
     });
     let url = endpoint
-      ? `https://${authorityOf(endpoint)}${request.url}`
+      ? `${endpoint.scheme}://${authorityOf(endpoint)}${request.url}`
       : (request.url ?? "");
     try {
       const target = this.#target(request, endpoint);
       url = urlOf(target);
-      await this.#forward(id, request, target, response, controller.signal);
+      const { signal } = controller;
+      await this.#forward(id, request, target, response, signal, head);
     } catch (error) {
       this.#refuse(id, method, url, error, response);
     } finally {
@@ -490,9 +560,34 @@ export class Gateway {
         );
       }
     }
-    if (/^websocket$/i.test(request.headers.upgrade ?? "")) {
-      throw new Refusal(501, "unsupported", "WebSocket is not supported");
+  }
+
+  /** Whether to switch protocols. Offers other than WebSocket are ignored, as HTTP allows. */
+  #wantsWebSocket(request: http.IncomingMessage): boolean {
+    const { headers, method } = request;
+    if (
+      headers["transfer-encoding"] !== undefined ||
+      Number(headers["content-length"] ?? 0) !== 0
+    ) {
+      throw new Refusal(
+        501,
+        "unsupported",
+        "a request that asks to switch protocols cannot have a body",
+      );
     }
+    if (!isWebSocket(request)) return false;
+    if (
+      method !== "GET" ||
+      headers["sec-websocket-version"] !== "13" ||
+      !/^[A-Za-z0-9+/]{22}==$/.test(headers["sec-websocket-key"] ?? "")
+    ) {
+      throw new Refusal(
+        400,
+        "bad-request",
+        "this is not a valid WebSocket handshake",
+      );
+    }
+    return true;
   }
 
   /** The identity for a request, or undefined to send it as it is. */
@@ -520,10 +615,13 @@ export class Gateway {
     target: Target,
     response: http.ServerResponse,
     signal: AbortSignal,
+    head: Buffer | undefined,
   ): Promise<void> {
     this.#checkRequest(request, target);
+    const upgrade = head !== undefined && this.#wantsWebSocket(request);
     const identity = this.#identityFor(request, target);
-    const body = await this.#requestBody(request);
+    const body =
+      head === undefined ? await this.#requestBody(request) : Buffer.alloc(0);
     const headers = endToEnd(pairs(request.rawHeaders), NOT_FORWARDED);
     const framed =
       request.headers["content-length"] !== undefined ||
@@ -542,10 +640,24 @@ export class Gateway {
           ...(framed
             ? ([["Content-Length", String(body.length)]] as HeaderPairs)
             : []),
+          ...(upgrade ? ([["Upgrade", "websocket"]] as HeaderPairs) : []),
         ],
         body,
+        upgrade,
         signal,
       });
+      if (exchange.upgraded) {
+        if (credentials) identity?.worked();
+        this.#acceptUpgrade(request, exchange, exchange.upgraded, response);
+        await this.#relayFrames(
+          exchange,
+          { socket: request.socket, head: head ?? Buffer.alloc(0) },
+          exchange.upgraded,
+          target,
+          signal,
+        );
+        return;
+      }
       let peeked: { chunks: Buffer[]; loggedOut: boolean };
       try {
         peeked = await this.#peek(exchange, identity);
@@ -663,6 +775,134 @@ export class Gateway {
     });
   }
 
+  /** Checks and logs the answer to a WebSocket handshake and passes it to the client. */
+  #acceptUpgrade(
+    request: http.IncomingMessage,
+    exchange: Exchange,
+    upgraded: Upgraded,
+    response: http.ServerResponse,
+  ): void {
+    upgraded.socket.on("error", () => upgraded.socket.destroy());
+    const expected = createHash("sha1")
+      .update(`${request.headers["sec-websocket-key"]}${WEBSOCKET_GUID}`)
+      .digest("base64");
+    try {
+      if (
+        !isWebSocket(exchange.response) ||
+        exchange.response.headers["sec-websocket-accept"] !== expected
+      ) {
+        throw new Error("the target did not complete the WebSocket handshake");
+      }
+      exchange.finish({ bodySize: 0 });
+    } catch (error) {
+      upgraded.socket.destroy();
+      exchange.fail(error);
+      throw error;
+    }
+    response.detachSocket(request.socket);
+    const lines = [
+      ...endToEnd(exchange.headers, NOT_RETURNED),
+      ["Connection", "Upgrade"],
+      ["Upgrade", "websocket"],
+    ].map(([name, value]) => `${name}: ${value}\r\n`);
+    request.socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\n${lines.join("")}\r\n`,
+      "latin1",
+    );
+  }
+
+  /** Passes frames both ways until one side, or the gateway, closes the socket. */
+  async #relayFrames(
+    exchange: Exchange,
+    client: Upgraded,
+    upstream: Upgraded,
+    target: Target,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { config } = this.#options;
+    const begin = performance.now();
+    const address = upstream.socket.remoteAddress ?? "";
+    const sent = new FrameCounter(true);
+    const received = new FrameCounter(false);
+    let closedBy: string | undefined;
+    let problem: string | undefined;
+    let grace: NodeJS.Timeout | undefined;
+    const cut = (reason: string) => {
+      closedBy ??= reason;
+      client.socket.destroy();
+      upstream.socket.destroy();
+    };
+    const pass = (
+      from: Upgraded,
+      to: Socket,
+      counter: FrameCounter,
+      side: "client" | "target",
+    ) =>
+      new Promise<void>((resolve) => {
+        const { socket, head } = from;
+        const hangUp = () => {
+          closedBy ??= side;
+          to.end();
+          grace ??= setTimeout(() => cut(side), CLOSE_GRACE_MS);
+        };
+        const onClose = () => {
+          hangUp();
+          resolve();
+        };
+        if (socket.destroyed) {
+          onClose();
+          return;
+        }
+        socket.on("data", (chunk: Buffer) => {
+          problem = counter.push(chunk);
+          if (problem !== undefined) {
+            cut("protocol-error");
+            return;
+          }
+          if (counter.closing) closedBy ??= side;
+          if (!to.write(chunk)) {
+            socket.pause();
+            to.once("drain", () => socket.resume());
+          }
+        });
+        socket.on("end", hangUp);
+        socket.on("close", onClose);
+        if (head.length > 0) socket.unshift(head);
+        socket.resume();
+      });
+    const onAbort = () =>
+      cut(signal.reason instanceof Refusal ? signal.reason.reason : "client");
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    const watch = setInterval(() => {
+      const now = Date.now();
+      for (const decision of [
+        evaluate(config, "GET", target, now),
+        evaluateAddress(config, "GET", target, address, now),
+      ]) {
+        if (!decision.allowed) cut(decision.reason);
+      }
+    }, WINDOW_CHECK_MS);
+    upstream.socket.setTimeout(0);
+    await Promise.all([
+      pass(client, upstream.socket, sent, "client"),
+      pass(upstream, client.socket, received, "target"),
+    ]);
+    clearInterval(watch);
+    clearTimeout(grace);
+    signal.removeEventListener("abort", onAbort);
+    exchange.release();
+    if (problem !== undefined) this.#logError(exchange.id, new Error(problem));
+    this.#log.write({
+      event: "websocket",
+      id: exchange.id,
+      closedBy: closedBy ?? "target",
+      sent: { frames: sent.frames, bytes: sent.bytes },
+      received: { frames: received.frames, bytes: received.bytes },
+      durationMs: Math.round(performance.now() - begin),
+    });
+  }
+
   async #sendRefresh(
     identity: string,
     request: RefreshRequest,
@@ -680,6 +920,7 @@ export class Gateway {
           ...request.headers,
           ["Content-Length", String(request.body.length)],
         ],
+        upgrade: false,
         signal: controller.signal,
       });
       const { response, headers } = exchange;
@@ -742,14 +983,21 @@ export class Gateway {
       });
       started = true;
       const begin = performance.now();
-      const response = await this.#open({ ...outgoing, addresses });
+      const { response, upgraded } = await this.#open({
+        ...outgoing,
+        addresses,
+      });
       const headers = pairs(response.rawHeaders);
-      const remoteAddress = response.socket.remoteAddress ?? null;
+      const remoteAddress =
+        (upgraded?.socket ?? response.socket).remoteAddress ?? null;
       return {
+        id,
         response,
         headers,
+        upgraded,
+        release,
         finish: ({ bodySize, body: logged, loggedOut = false }) => {
-          release();
+          if (!upgraded) release();
           this.#log.write({
             event: "response",
             id,
@@ -824,8 +1072,9 @@ export class Gateway {
     return allowed.map(({ entry }) => entry);
   }
 
-  #open(outgoing: Connected): Promise<http.IncomingMessage> {
-    const { method, target, headers, body, signal, addresses } = outgoing;
+  #open(outgoing: Connected): Promise<Opened> {
+    const { method, target, headers, body, upgrade, signal, addresses } =
+      outgoing;
     const { config } = this.#options;
     const options: https.RequestOptions = {
       // A fresh agent: one connection per request, and no proxy settings from the environment.
@@ -837,7 +1086,7 @@ export class Gateway {
       headers: [
         ["Host", authorityOf(target)],
         ...headers,
-        ["Connection", "close"],
+        ["Connection", upgrade ? "Upgrade" : "close"],
       ].flat(),
       // The name is not looked up again, so it cannot lead anywhere but to a checked address.
       lookup: (_, { all }, callback) => {
@@ -868,7 +1117,13 @@ export class Gateway {
       request.on("error", (error) =>
         reject(signal.aborted ? signal.reason : error),
       );
-      request.on("response", resolve);
+      request.on("response", (response) => resolve({ response }));
+      if (upgrade) {
+        request.on("upgrade", (response, socket, head) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve({ response, upgraded: { socket: socket as Socket, head } });
+        });
+      }
       request.end(body);
       if (signal.aborted) onAbort();
     });

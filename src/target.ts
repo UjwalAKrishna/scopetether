@@ -75,13 +75,17 @@ export function splitPath(
   };
 }
 
-/** Parses an absolute URL without normalising its path. */
+/** Parses an absolute URL without normalising its path. ws:// and wss:// name the handshake request. */
 export function parseTarget(url: string): Target {
-  const match = /^(https?):\/\/([^/?#]*)(.*)$/is.exec(url);
+  const match = /^(https?|wss?):\/\/([^/?#]*)(.*)$/is.exec(url);
   if (!match) {
-    throw new TargetError("Expected an absolute http:// or https:// URL");
+    throw new TargetError(
+      "Expected an absolute http://, https://, ws:// or wss:// URL",
+    );
   }
-  const scheme: Scheme = match[1]?.toLowerCase() === "https" ? "https" : "http";
+  const scheme: Scheme = /^(https|wss)$/i.test(match[1] ?? "")
+    ? "https"
+    : "http";
   const rest = match[3] ?? "";
   return {
     scheme,

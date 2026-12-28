@@ -162,19 +162,12 @@ test("reports a client that does not speak TLS in a tunnel", async (t) => {
   socket.on("error", () => {});
   socket.write("CONNECT app.test:443 HTTP/1.1\r\nHost: app.test:443\r\n\r\n");
   await once(socket, "data");
-  socket.write("GET / HTTP/1.1\r\nHost: app.test\r\n\r\n");
+  // Looks like TLS at first, and then is not.
+  socket.write(Buffer.concat([Buffer.from([0x16]), Buffer.alloc(64)]));
   socket.resume();
   await once(socket, "close");
   const errors = (await proxy.records()).filter((r) => r.event === "error");
   assert.match(errors[0]?.detail ?? "", /app\.test closed without a request/);
-});
-
-test("refuses WebSocket upgrades", async (t) => {
-  const proxy = await gateway(t, { allow: [{ host: "app.test" }] });
-  const reply = await ask(proxy, "http://app.test/ws", {
-    headers: { Connection: "Upgrade", Upgrade: "websocket" },
-  });
-  assert.equal(reply.status, 501);
 });
 
 test("streams large bodies in both directions", async (t) => {

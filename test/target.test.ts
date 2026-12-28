@@ -25,6 +25,11 @@ test("adds the missing slash before a bare query", () => {
   assert.equal(parseTarget("http://a.test").path, "/");
 });
 
+test("reads a WebSocket URL as the HTTP request that opens it", () => {
+  assert.equal(urlOf(parseTarget("ws://a.test/s")), "http://a.test/s");
+  assert.equal(urlOf(parseTarget("wss://a.test/s")), "https://a.test/s");
+});
+
 test("normalises unusual spellings of a host", () => {
   assert.equal(parseAuthority("0x7f.1:8080", "http").host, "127.0.0.1");
   assert.equal(parseAuthority("example.com.", "http").host, "example.com");
