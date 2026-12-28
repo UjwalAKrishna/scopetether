@@ -2,6 +2,7 @@ import type { CapturedBody, HeaderPairs, LogRecord } from "./log.ts";
 
 type RequestRecord = Extract<LogRecord, { event: "request" }>;
 type ResponseRecord = Extract<LogRecord, { event: "response" }>;
+type SocketRecord = Extract<LogRecord, { event: "websocket" }>;
 type ErrorRecord = Extract<LogRecord, { event: "error" }>;
 
 export class LogFormatError extends Error {}
@@ -116,8 +117,10 @@ function harResponse(record: ResponseRecord | undefined) {
 export function toHar(records: LogRecord[], version: string) {
   const responses = new Map<string, ResponseRecord>();
   const errors = new Map<string, ErrorRecord>();
+  const sockets = new Map<string, SocketRecord>();
   for (const record of records) {
     if (record.event === "response") responses.set(record.id, record);
+    if (record.event === "websocket") sockets.set(record.id, record);
     if (record.event === "error" && record.id) errors.set(record.id, record);
   }
   const entries = records
@@ -125,6 +128,7 @@ export function toHar(records: LogRecord[], version: string) {
     .map((record) => {
       const response = responses.get(record.id);
       const error = errors.get(record.id);
+      const socket = sockets.get(record.id);
       const time = response?.durationMs ?? 0;
       return {
         startedDateTime: record.ts,
@@ -139,6 +143,11 @@ export function toHar(records: LogRecord[], version: string) {
         comment: [
           record.kind,
           `identity ${record.identity ?? "none"}`,
+          ...(socket
+            ? [
+                `websocket: ${socket.sent.frames} frames (${socket.sent.bytes} bytes) sent, ${socket.received.frames} (${socket.received.bytes} bytes) received, closed by ${socket.closedBy}`,
+              ]
+            : []),
           ...(error ? [`error: ${error.detail}`] : []),
         ].join(", "),
       };

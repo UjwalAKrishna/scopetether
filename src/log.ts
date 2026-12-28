@@ -10,6 +10,12 @@ export interface CapturedBody {
 
 export type RequestKind = "client" | "refresh" | "replay";
 
+export interface FrameTotals {
+  frames: number;
+  /** Payload bytes, without frame headers. */
+  bytes: number;
+}
+
 export type LogEvent =
   | {
       event: "start";
@@ -50,6 +56,16 @@ export type LogEvent =
       remoteAddress: string | null;
       loggedOut: boolean;
       redirect?: { location: string; inScope: boolean };
+    }
+  | {
+      /** Follows the response 101 when the socket closes. */
+      event: "websocket";
+      id: string;
+      /** "client", "target", or the reason the gateway closed it. */
+      closedBy: string;
+      sent: FrameTotals;
+      received: FrameTotals;
+      durationMs: number;
     }
   | {
       event: "refused";

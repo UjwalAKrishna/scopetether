@@ -284,6 +284,13 @@ function reporter(quiet: boolean, totals: Totals) {
         );
         break;
       }
+      case "websocket":
+        if (!quiet) {
+          say(
+            `${err("dim", "socket ")}  closed by ${record.closedBy}: ${record.sent.frames} frames (${record.sent.bytes} bytes) sent, ${record.received.frames} (${record.received.bytes} bytes) received`,
+          );
+        }
+        break;
       case "refused":
         totals.refused++;
         say(

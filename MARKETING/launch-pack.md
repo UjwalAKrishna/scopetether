@@ -16,7 +16,7 @@ First comment:
 >
 > Paths were the fiddly part. A path has to be in scope in every reading a server might settle on: percent-decoded, dot segments resolved, slashes merged, path parameters removed. What goes on the wire is still exactly what the tool wrote.
 >
-> Limits: it is a proxy, not a sandbox, so a tool with its own network path goes around it. HTTP/1.1 only, no WebSocket. No runtime dependencies; the X.509 encoder is in the repository.
+> Limits: it is a proxy, not a sandbox, so a tool with its own network path goes around it. HTTP/1.1 and WebSocket only, no HTTP/2 or HTTP/3. No runtime dependencies; the X.509 encoder is in the repository.
 >
 > [Your own reason for building it.] I would most like to hear about paths or headers that get past the scope check.
 
