@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import * as http from "node:http";
-import { connect } from "node:net";
+import { connect, type LookupFunction } from "node:net";
 import { type TestContext, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { ask, gateway, site } from "./helpers.ts";
@@ -211,6 +211,125 @@ test("holds traffic to the rate cap", async (t) => {
     Array.from({ length: 5 }, () => ask(proxy, `http://app.test:${app.port}/`)),
   );
   assert.ok(performance.now() - begin >= 195);
+});
+
+// Addresses
+
+/** Stands in for the resolver: gives the listed answers in turn, then repeats the last one. */
+function resolver(...answers: string[][]) {
+  const asked: string[] = [];
+  const lookup: LookupFunction = (host, _, callback) => {
+    const answer = answers[Math.min(asked.length, answers.length - 1)] ?? [];
+    asked.push(host);
+    callback(
+      null,
+      answer.map((address) => ({
+        address,
+        family: address.includes(":") ? 6 : 4,
+      })),
+    );
+  };
+  return { asked, lookup };
+}
+
+test("refuses a name in scope that leads to an address out of scope", async (t) => {
+  const app = await site(t, (_, response) => text(response, "ok"));
+  const { lookup } = resolver(["127.0.0.1"]);
+  const url = `http://app.test:${app.port}/`;
+  const allow = [{ host: "app.test", ports: [app.port] }];
+  const namesOnly = await gateway(t, { allow }, { lookup });
+  const reply = await ask(namesOnly, url);
+  assert.equal(reply.status, 403);
+  assert.equal(reply.refused, "address-not-in-scope");
+  assert.match(reply.body, /app\.test resolves to 127\.0\.0\.1/);
+
+  const elsewhere = await gateway(
+    t,
+    { allow: [...allow, { host: "127.0.1.0/24" }] },
+    { lookup },
+  );
+  assert.equal((await ask(elsewhere, url)).refused, "address-not-in-scope");
+  assert.equal(app.seen.length, 0);
+  // Refused before the request is logged as sent.
+  assert.deepEqual(
+    (await elsewhere.records()).map((record) => record.event),
+    ["start", "refused"],
+  );
+
+  const listed = await gateway(
+    t,
+    { allow: [...allow, { host: "127.0.0.0/24" }] },
+    { lookup },
+  );
+  assert.equal((await ask(listed, url)).status, 200);
+});
+
+test("refuses a name out of scope that leads to an address in scope", async (t) => {
+  const app = await site(t, (_, response) => text(response, "ok"));
+  const { asked, lookup } = resolver(["127.0.0.1"]);
+  const proxy = await gateway(
+    t,
+    { allow: [{ host: "127.0.0.0/24", ports: [app.port] }] },
+    { lookup },
+  );
+  const byName = await ask(proxy, `http://other.test:${app.port}/`);
+  assert.equal(byName.refused, "host-not-in-scope");
+  assert.deepEqual(asked, []);
+  assert.equal((await ask(proxy, `http://127.0.0.1:${app.port}/`)).status, 200);
+  assert.equal(app.seen.length, 1);
+});
+
+test("a name that is rebound between requests or lookups does not get through", async (t) => {
+  const app = await site(t, (_, response) => text(response, "ok"));
+  const scope = {
+    allow: [
+      { host: "app.test", ports: [app.port] },
+      { host: "127.0.0.1", ports: [app.port] },
+    ],
+  };
+  const url = `http://app.test:${app.port}/`;
+  const { asked, lookup } = resolver(["127.0.0.1"], ["127.0.0.2"]);
+  const proxy = await gateway(t, scope, { lookup });
+  // Checked and connected with one lookup; a second one would have led elsewhere.
+  assert.equal((await ask(proxy, url)).status, 200);
+  assert.deepEqual(asked, ["app.test"]);
+  assert.equal((await ask(proxy, url)).refused, "address-not-in-scope");
+  assert.equal(app.seen.length, 1);
+
+  // With several answers, only the ones in scope are tried.
+  const mixed = resolver(["10.255.255.1", "::1", "127.0.0.1"]);
+  const second = await gateway(t, scope, { lookup: mixed.lookup });
+  assert.equal((await ask(second, url)).status, 200);
+  const response = (await second.records()).find((r) => r.event === "response");
+  assert.equal(response?.remoteAddress, "127.0.0.1");
+});
+
+test("a deny rule with a range applies to where a name leads", async (t) => {
+  const app = await site(t, (_, response) => text(response, "ok"));
+  const { lookup } = resolver(["127.0.0.1"]);
+  const proxy = await gateway(
+    t,
+    {
+      allow: [{ host: "localhost", ports: [app.port] }],
+      deny: [{ host: "127.0.0.0/8", paths: ["/private/**"] }],
+    },
+    { lookup },
+  );
+  const at = `http://localhost:${app.port}`;
+  assert.equal((await ask(proxy, `${at}/`)).status, 200);
+  assert.equal((await ask(proxy, `${at}/private/x`)).refused, "excluded");
+  assert.equal(app.seen.length, 1);
+});
+
+test("says when a name does not resolve", async (t) => {
+  const lookup: LookupFunction = (_, __, callback) =>
+    callback(Object.assign(new Error("no"), { code: "ENOTFOUND" }), []);
+  const proxy = await gateway(t, { allow: [{ host: "app.test" }] }, { lookup });
+  const reply = await ask(proxy, "http://app.test/");
+  assert.equal(reply.status, 502);
+  assert.equal(reply.refused, "name-not-resolved");
+  assert.match(reply.body, /ENOTFOUND/);
+  assert.deepEqual(await reasons(proxy), ["name-not-resolved"]);
 });
 
 // Kill switch

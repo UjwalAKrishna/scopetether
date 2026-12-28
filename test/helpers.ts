@@ -75,10 +75,8 @@ export async function site(
 }
 
 /** Every name resolves to this machine, so tests can use several hosts. */
-const lookup: LookupFunction = (_, options, callback) => {
-  if (options.all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
-  else callback(null, "127.0.0.1", 4);
-};
+const lookup: LookupFunction = (_, __, callback) =>
+  callback(null, [{ address: "127.0.0.1", family: 4 }]);
 
 export interface Running {
   port: number;
@@ -94,6 +92,8 @@ export async function gateway(
     identity?: string;
     logBodies?: boolean;
     env?: NodeJS.ProcessEnv;
+    /** Brings its own addresses, so the scope file is used exactly as given. */
+    lookup?: LookupFunction;
   } = {},
 ): Promise<Running> {
   const home = await mkdtemp(join(tmpdir(), "scopetether-"));
@@ -105,6 +105,13 @@ export async function gateway(
     },
     rate: { requestsPerSecond: 1000 },
     ...scope,
+    ...(!options.lookup && {
+      allow: [
+        ...(scope.allow as object[]),
+        // Names may lead to this machine. The port is one that no test asks for.
+        { host: "127.0.0.1", ports: [9] },
+      ],
+    }),
   });
   const file = join(home, "log.jsonl");
   const log = new SessionLog(file, "test");
