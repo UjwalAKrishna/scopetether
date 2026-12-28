@@ -7,14 +7,18 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseLog } from "../src/har.ts";
-import { site } from "./helpers.ts";
+import { ask, site } from "./helpers.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const dir = await mkdtemp(join(tmpdir(), "scopetether-cli-"));
 after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
 
 function launch(args: string[]): ChildProcess {
-  return spawn(process.execPath, [CLI, ...args], {
+  return spawnHere(process.execPath, [CLI, ...args]);
+}
+
+function spawnHere(command: string, args: string[]): ChildProcess {
+  return spawn(command, args, {
     cwd: dir,
     env: {
       ...process.env,
@@ -216,6 +220,44 @@ test("kill stops a running gateway, and none starts until resume", async (t) => 
     assert.match(stderr, /0 sent, 0 refused/);
   }
 });
+
+for (const [index, event] of ["ctrl-c", "break", "close"].entries()) {
+  test(`stops cleanly on Windows: ${event}`, {
+    skip: process.platform !== "win32" && "only for Windows consoles",
+  }, async (t) => {
+    let arrived = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const app = await site(t, () => arrived());
+    await writeScope(app.port);
+    const port = 18120 + index;
+    const file = `${event}.jsonl`;
+    const child = spawnHere("powershell", [
+      ...["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+      fileURLToPath(new URL("console-event.ps1", import.meta.url)),
+      ...["-Program", process.execPath, "-Event", event],
+      ...["-Arguments", `"${CLI}" start --port ${port} --log ${file}`],
+    ]);
+    const exited = once(child, "exit");
+    const events = async () =>
+      parseLog(await readFile(join(dir, file), "utf8").catch(() => "")).map(
+        (record) => record.event,
+      );
+    const deadline = Date.now() + 20_000;
+    while ((await events()).length === 0) {
+      assert.ok(Date.now() < deadline, "the gateway did not start");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // One request is still waiting for the target when the gateway stops.
+    const slow = ask({ port }, `http://localhost:${app.port}/`).catch(() => {});
+    await waiting;
+    child.stdin?.write("\n");
+    assert.deepEqual(await exited, [0, null]);
+    await slow;
+    assert.equal((await events()).at(-1), "stop");
+  });
+}
 
 test("ca reports the same CA every time", async () => {
   const first = JSON.parse((await cli(["ca", "--json"])).stdout);
