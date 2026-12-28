@@ -153,6 +153,16 @@ An identity holds credentials, so the tool does not have to. Values come from en
 - When a response looks logged out, traffic for that identity waits while the gateway refreshes and replays the request once. If that fails the request gets a `503`. After three failures in a row the identity stays paused until the gateway restarts, to avoid locking the account. Without a `refresh` it is paused at once. Nothing is sent anonymously instead.
 - Choose a pattern that only a dead session produces. If a page always answers 401, each request to it causes a refresh.
 
+### WebSocket
+
+A WebSocket starts with a `GET` request, and that request is held to the scope like any other: host, port, path, method, time window and address. Out of scope it is refused and nothing is sent. In scope, the identity's headers and cookies are added, and a logged-out answer is renewed and replayed. For `ws://` the scheme in the scope file is `http`, for `wss://` it is `https`.
+
+- An open socket takes one of the `maxConcurrent` places until it closes. With `maxConcurrent: 1`, everything else waits, a session refresh included.
+- `scopetether kill` closes open sockets, and so does the end of the time window.
+- The log has the handshake as a `request` and a `response`, and a `websocket` record at the end: who closed it, and frames and payload bytes in each direction. Frame contents are not logged, not even with `--log-bodies`.
+- Messages are passed on unread, so what a tool says over an open socket is not checked against the scope. If one endpoint can do things that are out of scope, leave its path out.
+- Only WebSocket frames may follow the handshake. A client that sends anything else is cut off.
+
 ### Refusals
 
 A refused request gets a short plain-text answer and the header `X-Scopetether-Refused` with the reason, such as `host-not-in-scope`, `address-not-in-scope`, `excluded`, `outside-window`, `kill-switch` or `identity-paused`. For HTTPS, a host that is out of scope is refused at `CONNECT`; paths and methods are checked inside the tunnel.
@@ -191,7 +201,7 @@ HAR files contain the requests that were sent. Refusals are in the JSONL log onl
 ## Limits
 
 - Only traffic sent to the proxy is covered; see the notice at the top.
-- HTTP/1.1 only. HTTP/2-only clients, HTTP/3 and gRPC do not work. WebSocket upgrades are refused.
+- HTTP/1.1 only. HTTP/2-only clients, HTTP/3 and gRPC do not work.
 - With names only in the scope file, a name is trusted at any public address; the log records which one. List the addresses to pin them.
 - The `Host` header must match the URL, so virtual-host discovery is refused.
 - Requests are parsed and written again, so header order and malformed requests are not preserved. Tests for request smuggling do not work through it.
