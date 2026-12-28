@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   ConfigError,
   evaluate,
+  evaluateAddress,
   evaluateEndpoint,
   hostMatches,
   parseConfig,
@@ -124,6 +125,142 @@ test("applies the engagement window and the window of a rule", () => {
   assert.equal(at("http://b.test/", "2026-01-20T12:00:00Z"), "allowed");
 });
 
+const daily = (change: Record<string, unknown> = {}) => ({
+  ...base.window,
+  daily: { from: "09:00", to: "17:30", timeZone: "Europe/Berlin", ...change },
+});
+
+test("applies the daily hours in their own time zone", () => {
+  const at = (window: object, time: string) =>
+    decide(
+      { allow: [{ host: "a.test" }], window },
+      "GET",
+      "http://a.test/",
+      Date.parse(time),
+    );
+  // Berlin is one hour ahead of UTC in January.
+  assert.equal(at(daily(), "2026-01-15T07:59:59Z"), "outside-window");
+  assert.equal(at(daily(), "2026-01-15T08:00:00Z"), "allowed");
+  assert.equal(at(daily(), "2026-01-15T16:29:59Z"), "allowed");
+  assert.equal(at(daily(), "2026-01-15T16:30:00Z"), "outside-window");
+  // and two hours ahead in July.
+  const year = {
+    ...daily(),
+    from: "2026-01-01T00:00:00Z",
+    to: "2027-01-01T00:00:00Z",
+  };
+  assert.equal(at(year, "2026-07-15T07:00:00Z"), "allowed");
+  assert.equal(at(year, "2026-07-15T06:59:00Z"), "outside-window");
+
+  const night = daily({ from: "22:00", to: "06:00", timeZone: "Asia/Kolkata" });
+  assert.equal(at(night, "2026-01-15T16:29:00Z"), "outside-window");
+  assert.equal(at(night, "2026-01-15T16:30:00Z"), "allowed");
+  assert.equal(at(night, "2026-01-16T00:29:00Z"), "allowed");
+  assert.equal(at(night, "2026-01-16T00:30:00Z"), "outside-window");
+
+  const evening = daily({ from: "18:00", to: "24:00", timeZone: "UTC" });
+  assert.equal(at(evening, "2026-01-15T23:59:59Z"), "allowed");
+  assert.equal(at(evening, "2026-01-16T00:00:00Z"), "outside-window");
+  // The outer dates still apply.
+  assert.equal(at(evening, "2026-02-01T20:00:00Z"), "outside-window");
+});
+
+test("a rule can have daily hours of its own", () => {
+  const scope = {
+    allow: [
+      { host: "a.test" },
+      { host: "b.test", window: daily({ timeZone: "UTC" }) },
+    ],
+  };
+  const night = Date.parse("2026-01-15T03:00:00Z");
+  assert.equal(decide(scope, "GET", "http://a.test/", night), "allowed");
+  assert.equal(decide(scope, "GET", "http://b.test/", night), "outside-window");
+});
+
+test("matches CIDR ranges on addresses only", () => {
+  const scope = {
+    allow: [{ host: "10.0.8.0/22" }, { host: "2001:db8:1::/48" }],
+    deny: [{ host: "10.0.9.0/24" }],
+  };
+  const cases: [string, string][] = [
+    ["http://10.0.8.0/", "allowed"],
+    ["http://10.0.11.255/", "allowed"],
+    ["http://10.0.12.0/", "host-not-in-scope"],
+    ["http://10.0.7.255/", "host-not-in-scope"],
+    ["http://10.0.9.7/", "excluded"],
+    // The same address in other spellings.
+    ["http://0x0a.0.9.7/", "excluded"],
+    ["http://[::ffff:10.0.9.7]/", "excluded"],
+    ["http://[64:ff9b::10.0.9.7]/", "excluded"],
+    ["http://[::ffff:10.0.8.7]/", "allowed"],
+    ["http://[2001:db8:1:2::3]/", "allowed"],
+    ["http://[2001:db8:2::3]/", "host-not-in-scope"],
+    ["http://10.0.8.1.example.com/", "host-not-in-scope"],
+  ];
+  for (const [url, expected] of cases) {
+    assert.equal(decide(scope, "GET", url), expected, url);
+  }
+});
+
+test("decides where a name in scope may lead", () => {
+  const at = (scope: object, address: string, url = "http://a.test/x") => {
+    const decision = evaluateAddress(
+      parseConfig({ ...base, ...scope }),
+      "GET",
+      parseTarget(url),
+      address,
+      inside,
+    );
+    return decision.allowed ? "allowed" : decision.reason;
+  };
+  const names = {
+    allow: [{ host: "a.test" }, { host: "localhost" }],
+    deny: [{ host: "203.0.113.0/24", paths: ["/x"] }],
+  };
+  assert.equal(at(names, "198.51.100.7"), "allowed");
+  assert.equal(at(names, "2606:4700::1"), "allowed");
+  assert.equal(at(names, "203.0.113.9"), "excluded");
+  assert.equal(at(names, "::ffff:203.0.113.9"), "excluded");
+  assert.equal(at(names, "203.0.113.9", "http://a.test/y"), "allowed");
+  for (const address of [
+    "127.0.0.1",
+    "10.1.2.3",
+    "172.31.0.1",
+    "192.168.1.1",
+    "169.254.169.254",
+    "100.64.0.1",
+    "0.0.0.0",
+    "::1",
+    "::",
+    "::ffff:127.0.0.1",
+    "64:ff9b::10.1.2.3",
+    "fe80::1%eth0",
+    "fd00::1",
+    "2002:7f00:1::",
+  ]) {
+    assert.equal(at(names, address), "address-not-in-scope", address);
+  }
+  assert.equal(at(names, "127.0.0.1", "http://localhost/"), "allowed");
+  assert.equal(
+    at(names, "10.0.0.1", "http://localhost/"),
+    "address-not-in-scope",
+  );
+
+  const listed = {
+    allow: [
+      { host: "a.test" },
+      { host: "10.0.0.0/24" },
+      {
+        host: "10.0.1.0/24",
+        window: { from: "2026-01-20T00:00:00Z", to: "2026-01-21T00:00:00Z" },
+      },
+    ],
+  };
+  assert.equal(at(listed, "10.0.0.9"), "allowed");
+  assert.equal(at(listed, "10.0.1.9"), "address-not-in-scope");
+  assert.equal(at(listed, "198.51.100.7"), "address-not-in-scope");
+});
+
 test("matches wildcards on subdomains only", () => {
   assert.ok(hostMatches("*.example.com", "a.example.com"));
   assert.ok(hostMatches("*.example.com", "a.b.example.com"));
@@ -153,6 +290,11 @@ test("rejects a scope file that is wrong instead of guessing", () => {
     [{ allow: [{ host: "*" }] }, /leading/],
     [{ allow: [{ host: "*.com" }] }, /too broad/],
     [{ allow: [{ host: "a.test:80" }] }, /put the port in "ports"/],
+    [{ allow: [{ host: "10.0.0.5/24" }] }, /did you mean 10\.0\.0\.0\/24\?/],
+    [{ allow: [{ host: "10.0.0.0/33" }] }, /not a CIDR range/],
+    [{ allow: [{ host: "a.test/24" }] }, /not a CIDR range/],
+    [{ allow: [{ host: "0.0.0.0/0" }] }, /too broad/],
+    [{ allow: [{ host: "2001:db8::/16" }] }, /start of a range/],
     [{ allow: [{ host: "a.test", paths: ["api"] }] }, /must start with/],
     [{ allow: [{ host: "a.test", paths: ["/a?b"] }] }, /only the path/],
     [{ allow: [{ host: "a.test", ports: [0] }] }, /whole number/],
@@ -164,6 +306,12 @@ test("rejects a scope file that is wrong instead of guessing", () => {
       },
       /later/,
     ],
+    [{ allow, window: daily({ timeZone: undefined }) }, /timeZone: expected/],
+    [{ allow, window: daily({ timeZone: "Mars/Base" }) }, /not a time zone/],
+    [{ allow, window: daily({ from: "9:00" }) }, /00:00 to 24:00/],
+    [{ allow, window: daily({ to: "24:30" }) }, /00:00 to 24:00/],
+    [{ allow, window: daily({ to: "09:00" }) }, /must differ/],
+    [{ allow, window: daily({ days: [1] }) }, /unknown key "days"/],
     [{ allow, rate: { requestsPerSecond: 0 } }, /number from/],
     [{ allow, identities: { a: { hosts: ["a.test"] } } }, /expected headers/],
     [
