@@ -43,6 +43,13 @@ function childEnvironment(
   };
 }
 
+/**
+ * Signals that a terminal sends to everything running in it. On Windows these are Ctrl-C,
+ * Ctrl-Break and closing the window. Elsewhere SIGHUP is left alone, because nohup relies on it.
+ */
+export const TERMINAL_SIGNALS: NodeJS.Signals[] =
+  process.platform === "win32" ? ["SIGINT", "SIGBREAK", "SIGHUP"] : ["SIGINT"];
+
 /** Runs a command with inherited standard streams and returns its exit code. */
 export function runChild(
   command: string,
@@ -55,13 +62,13 @@ export function runChild(
       stdio: "inherit",
       env: childEnvironment(env, added),
     });
-    // Ctrl-C reaches the child as well. Wait for it to finish instead of leaving first.
+    // These reach the child as well. Wait for it to finish instead of leaving first.
     const onInterrupt = () => {};
     const onTerminate = () => child.kill("SIGTERM");
-    process.on("SIGINT", onInterrupt);
+    for (const name of TERMINAL_SIGNALS) process.on(name, onInterrupt);
     process.on("SIGTERM", onTerminate);
     const cleanUp = () => {
-      process.off("SIGINT", onInterrupt);
+      for (const name of TERMINAL_SIGNALS) process.off(name, onInterrupt);
       process.off("SIGTERM", onTerminate);
     };
     child.on("error", (error: NodeJS.ErrnoException) => {

@@ -10,7 +10,7 @@ import { Gateway } from "./gateway.ts";
 import { parseLog, toHar } from "./har.ts";
 import { KillSwitch } from "./killswitch.ts";
 import { type LogRecord, SessionLog } from "./log.ts";
-import { proxyEnvironment, runChild } from "./run.ts";
+import { proxyEnvironment, runChild, TERMINAL_SIGNALS } from "./run.ts";
 import { evaluate, loadConfig, parseConfig, withinWindow } from "./scope.ts";
 import { parseAuthority, parseTarget } from "./target.ts";
 
@@ -402,8 +402,9 @@ async function start(rest: string[], values: Values): Promise<number> {
   say(`proxy    http://127.0.0.1:${gateway.port}`);
   say(`CA       ${caPaths(home()).cert}`);
   await new Promise<void>((done) => {
-    process.once("SIGINT", () => done());
-    process.once("SIGTERM", () => done());
+    for (const signal of [...TERMINAL_SIGNALS, "SIGTERM" as const]) {
+      process.once(signal, () => done());
+    }
   });
   await gateway.close();
   return 0;
