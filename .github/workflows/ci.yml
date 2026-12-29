@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+
+  # The matrix is kept small: the repository is private and macOS minutes are billed at 10x.
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 22 }
+          - { os: ubuntu-latest, node: 24 }
+          - { os: ubuntu-latest, node: 26 }
+          - { os: windows-latest, node: 24 }
+          - { os: macos-latest, node: 24 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  clients:
+    name: real clients over HTTPS
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node test/clients.ts curl wget python3 node
+      - name: Check the CA certificate with OpenSSL in strict mode
+        run: |
+          export SCOPETETHER_HOME="$RUNNER_TEMP/home"
+          node dist/cli.js ca
+          openssl verify -x509_strict -CAfile "$SCOPETETHER_HOME/ca.pem" "$SCOPETETHER_HOME/ca.pem"
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Pack
+        run: |
+          mkdir "$RUNNER_TEMP/pack"
+          npm pack --pack-destination "$RUNNER_TEMP/pack"
+      - name: Install the tarball globally and run it
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/global" "$RUNNER_TEMP"/pack/scopetether-*.tgz
+          export PATH="$RUNNER_TEMP/global/bin:$PATH"
+          test "$(scopetether --version)" = "$(node -p 'require("./package.json").version')"
+          scopetether check --scope examples/scope.json http://localhost:18110/account/orders
